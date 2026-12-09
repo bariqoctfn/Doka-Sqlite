@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../state/finance_controller.dart';
 import '../i18n/strings.dart';
@@ -338,7 +338,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                     decoration: BoxDecoration(color: style.bg, borderRadius: BorderRadius.circular(999), border: selected ? Border.all(color: const Color(0xFF111827), width: 2) : null),
                     alignment: Alignment.center,
                     child: logo != null
-                        ? Image.asset(logo, height: 18, fit: BoxFit.contain, errorBuilder: (_, __, ___) => Text(style.label, style: TextStyle(color: style.fg, fontWeight: FontWeight.w800, fontSize: 11), overflow: TextOverflow.ellipsis))
+                        ? Image.asset(logo, height: (w.colorKey == 'gopay' || w.name.toLowerCase().contains('gopay')) ? 24 : 18, fit: BoxFit.contain, errorBuilder: (_, __, ___) => Text(style.label, style: TextStyle(color: style.fg, fontWeight: FontWeight.w800, fontSize: 11), overflow: TextOverflow.ellipsis))
                         : Text(style.label, style: TextStyle(color: style.fg, fontWeight: FontWeight.w800, fontSize: 11), overflow: TextOverflow.ellipsis),
                   ),
                 );

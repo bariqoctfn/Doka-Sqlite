@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../i18n/strings.dart';
 import '../state/app_controller.dart';
@@ -388,17 +388,6 @@ class _TopHeader extends StatelessWidget {
       ),
       child: Column(
         children: [
-          // status bar simulasi
-          Row(children: const [
-            Text('9:30', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
-            Spacer(),
-            Icon(Icons.signal_cellular_alt, color: Colors.white, size: 16),
-            SizedBox(width: 4),
-            Icon(Icons.wifi, color: Colors.white, size: 16),
-            SizedBox(width: 4),
-            Icon(Icons.battery_full, color: Colors.white, size: 16),
-          ]),
-          const SizedBox(height: 14),
           Row(children: [
             CircleAvatar(radius: 18, backgroundColor: Colors.white24, backgroundImage: null, child: Text(initials, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12))),
             const SizedBox(width: 10),
@@ -519,9 +508,10 @@ class _HomeWalletsTab extends StatelessWidget {
     else if (brand == 'OVO' || n.contains('ovo')) asset = 'assets/logos/ovo-e.png';
 
     if (asset != null) {
+      final isGopay = brand == 'gopay' || n.contains('gopay');
       return Image.asset(
         asset,
-        height: 22,
+        height: isGopay ? 30 : 22,
         fit: BoxFit.contain,
         alignment: Alignment.centerRight,
         errorBuilder: (_, __, ___) => Text(brand, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 15)),
@@ -1316,7 +1306,6 @@ class _HistoryTab extends StatelessWidget {
           final isIncome = t.kind == 'income';
           final iconColor = isIncome ? const Color(0xFF22C55E) : const Color(0xFFEF4444);
           final icon = isIncome ? Icons.trending_up : Icons.trending_down;
-          final walletName = wallet?.name ?? S.wallet;
           return Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: InkWell(
@@ -1333,7 +1322,7 @@ class _HistoryTab extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(format(t.amount), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 14)),
                   ])),
-                  Text(walletName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16)),
+                  _walletLogo(wallet),
                   const SizedBox(width: 6),
                   const Icon(Icons.chevron_right, color: Colors.white),
                 ]),
@@ -1342,6 +1331,36 @@ class _HistoryTab extends StatelessWidget {
           );
         }),
     ]);
+  }
+
+  Widget _walletLogo(dynamic wallet) {
+    final name = (wallet?.name ?? '').toString();
+    final key = (wallet?.colorKey ?? '').toString();
+    final n = name.toLowerCase();
+    String? asset;
+    if (n.contains('wondr') || n.contains('bni') || key == 'bni') {
+      asset = 'assets/logos/wondr.png';
+    } else if (n.contains('bca') || key == 'bca') {
+      asset = 'assets/logos/bca.png';
+    } else if (n.contains('shopee') || key == 'shopee') {
+      asset = 'assets/logos/shopeepay.png';
+    } else if (n.contains('gopay') || key == 'gopay') {
+      asset = 'assets/logos/gopay.png';
+    } else if (n.contains('brimo') || n.contains('bri') || key == 'bri') {
+      asset = 'assets/logos/brimo.png';
+    } else if (n.contains('dana') || key == 'dana') {
+      asset = 'assets/logos/dana.png';
+    } else if (n.contains('ovo') || key == 'ovo') {
+      asset = 'assets/logos/ovo-e.png';
+    }
+    if (asset != null) {
+      final h = (n.contains('gopay') || key == 'gopay') ? 26.0 : 20.0;
+      return ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 72),
+        child: Image.asset(asset, height: h, fit: BoxFit.contain, errorBuilder: (_, __, ___) => Text(name.isEmpty ? S.wallet : name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 14), overflow: TextOverflow.ellipsis)),
+      );
+    }
+    return Text(name.isEmpty ? S.wallet : name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 14), overflow: TextOverflow.ellipsis);
   }
 
   void _showAction(BuildContext context, dynamic t) {
