@@ -2,7 +2,8 @@
 import 'package:local_auth/local_auth.dart';
 
 class BiometricService {
-  BiometricService({LocalAuthentication? auth}) : _auth = auth ?? LocalAuthentication();
+  BiometricService({LocalAuthentication? auth})
+      : _auth = auth ?? LocalAuthentication();
   final LocalAuthentication _auth;
 
   Future<bool> isAvailable() async {
@@ -19,17 +20,15 @@ class BiometricService {
     }
   }
 
-  Future<bool> authenticate({String reason = 'Verifikasi sidik jari untuk masuk'}) async {
+  Future<bool> authenticate(
+      {String reason = 'Verifikasi sidik jari untuk masuk'}) async {
     try {
       final available = await isAvailable();
       if (!available) return false;
       return await _auth.authenticate(
         localizedReason: reason,
-        options: const AuthenticationOptions(
-          biometricOnly: false,
-          stickyAuth: true,
-          useErrorDialogs: true,
-        ),
+        biometricOnly: false,
+        persistAcrossBackgrounding: true,
       );
     } on PlatformException {
       return false;
