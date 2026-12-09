@@ -21,8 +21,21 @@ class _PinScreenState extends State<PinScreen> {
   String _pin = '';
   bool _submitting = false;
   Timer? _submitTimer;
+  bool _bioEnabledSetting = false;
 
   PinMode get _mode => pinModeOf(widget.screenId);
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBioSetting();
+  }
+
+  Future<void> _loadBioSetting() async {
+    final v = await widget.controller.isBiometricSettingEnabled();
+    if (!mounted) return;
+    setState(() => _bioEnabledSetting = v);
+  }
 
   @override
   void didUpdateWidget(covariant PinScreen oldWidget) {
@@ -89,6 +102,10 @@ class _PinScreenState extends State<PinScreen> {
   void _onBiometric() {
     if (_mode != PinMode.login) return;
     if (!widget.controller.state.pin.enabled) return;
+    if (!_bioEnabledSetting) {
+      // refresh setting once in case it changed
+      _loadBioSetting();
+    }
     widget.controller.biometricLogin();
   }
 
@@ -173,7 +190,7 @@ class _PinScreenState extends State<PinScreen> {
                         onDigit: _onDigit,
                         onBackspace: _onBackspace,
                         onBiometric: _onBiometric,
-                        biometricEnabled: _mode == PinMode.login && c.state.pin.enabled,
+                        biometricEnabled: _mode == PinMode.login && c.state.pin.enabled && _bioEnabledSetting,
                       ),
                       const SizedBox(height: 16),
                       if (_mode == PinMode.login)

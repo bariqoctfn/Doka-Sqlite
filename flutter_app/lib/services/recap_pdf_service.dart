@@ -43,6 +43,8 @@ Future<void> shareMonthlyRecapPdf({
   final expense = txns.where((t) => t.kind == 'expense').fold<int>(0, (s, t) => s + t.amount);
   final balance = income - expense;
   final sorted = [...txns]..sort((a, b) => a.date.compareTo(b.date));
+  final now = DateTime.now();
+  final printedAt = '${now.day} ${_monthName(now.month, en: false)} ${now.year}';
 
   final doc = pw.Document();
   final baseFont = await PdfGoogleFonts.nunitoSansRegular();
@@ -93,7 +95,7 @@ Future<void> shareMonthlyRecapPdf({
         child: pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
           children: [
-            pw.Text('DOKA • $monthLabel', style: small),
+            pw.Text('DOKA $printedAt', style: small),
             pw.Text('${ctx.pageNumber}/${ctx.pagesCount}', style: small),
           ],
         ),

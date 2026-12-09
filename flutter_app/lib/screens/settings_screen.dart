@@ -52,7 +52,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await widget.controller.updateDisplayName(v);
   }
   Future<void> _setNotif(bool v) async { _notif = v; await widget.finance.setNotifEnabled(v); setState((){}); }
-  Future<void> _setBio(bool v) async { _biometric = v; await _store.set('doka_bio', v ? '1' : '0'); setState((){}); }
+  Future<bool> _setBio(bool v) async {
+    if (v) {
+      final available = await widget.controller.isBiometricAvailable();
+      if (!available) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(S.langCode == 'en' ? 'Biometric is not available on this device.' : 'Biometrik tidak tersedia di perangkat ini.')));
+        }
+        return false;
+      }
+      final ok = await widget.controller.biometric.authenticate(
+        reason: S.langCode == 'en' ? 'Confirm fingerprint to enable biometric' : 'Konfirmasi sidik jari untuk mengaktifkan biometrik',
+      );
+      if (!ok) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(S.langCode == 'en' ? 'Biometric confirmation failed.' : 'Konfirmasi sidik jari gagal.')));
+        }
+        return false;
+      }
+    }
+    _biometric = v;
+    await _store.set('doka_bio', v ? '1' : '0');
+    if (mounted) setState((){});
+    return true;
+  }
   Future<void> _setLang(String v) async { await widget.controller.setLanguage(v); setState((){}); }
 
   @override
@@ -307,7 +330,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
 }
 
 class SecurityPage extends StatefulWidget {
-  final AppController controller; final bool biometric; final Future<void> Function(bool) onBio;
+  final AppController controller; final bool biometric; final Future<bool> Function(bool) onBio;
   const SecurityPage({super.key, required this.controller, required this.biometric, required this.onBio});
   @override
   State<SecurityPage> createState() => _SecurityPageState();
@@ -321,7 +344,12 @@ class _SecurityPageState extends State<SecurityPage> {
       return Scaffold(backgroundColor: const Color(0xFFF4F4F6), body: Column(children: [
         _SubHeader(title: S.accountSecurity),
         Expanded(child: ListView(padding: const EdgeInsets.all(20), children: [
-          _CardItem(icon: Icons.fingerprint, title: S.biometricLabel, subtitle: biometric ? S.on : S.off, trailing: Switch(value: biometric, activeColor: const Color(0xFF5B21B6), onChanged: (v) async { setState(()=>biometric=v); await widget.onBio(v); })),
+          _CardItem(icon: Icons.fingerprint, title: S.biometricLabel, subtitle: biometric ? S.on : S.off, trailing: Switch(value: biometric, activeColor: const Color(0xFF5B21B6), onChanged: (v) async {
+            final ok = await widget.onBio(v);
+            if (!mounted) return;
+            if (ok) { setState(()=>biometric=v); }
+            else { setState(()=>biometric=false); }
+          })),
           _CardItem(icon: Icons.shield_outlined, title: S.pinTitle, subtitle: pinEnabled ? S.on : S.notActive, trailing: Switch(value: pinEnabled, activeColor: const Color(0xFF5B21B6), onChanged: (v) async { if (v) { await widget.controller.enablePinFromHome(); } else { await widget.controller.disablePin(); } })),
           _CardItem(icon: Icons.lock_outline, title: S.passwordLabel, subtitle: S.passwordSub, onTap: () async {
             final oldCtrl = TextEditingController();

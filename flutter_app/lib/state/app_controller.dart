@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import '../services/auth_service.dart';
+import '../services/biometric_service.dart';
 import '../services/secure_store.dart';
 import '../i18n/strings.dart';
 import 'auth_state.dart';
@@ -9,6 +10,7 @@ import 'auth_state.dart';
 class AppController extends ChangeNotifier {
   final AuthService auth;
   final SecureStore store;
+  final BiometricService biometric;
 
   AuthState _state = const AuthState();
   ScreenId _screen = ScreenId.splash;
@@ -17,7 +19,8 @@ class AppController extends ChangeNotifier {
   String _forgotMode = 'pin'; // 'pin' | 'password'
   String _language = 'Indonesia'; // 'Indonesia' | 'English'
 
-  AppController({required this.auth, required this.store});
+  AppController({required this.auth, required this.store, BiometricService? biometric})
+      : biometric = biometric ?? BiometricService();
 
   AuthState get state => _state;
   ScreenId get screen => _screen;
@@ -250,12 +253,34 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<bool> isBiometricSettingEnabled() async {
+    final v = await store.get('doka_bio');
+    return v == '1';
+  }
+
+  Future<bool> isBiometricAvailable() async {
+    return biometric.isAvailable();
+  }
+
   Future<void> biometricLogin() async {
-    // Simulation: only works when pin enabled and on login mode
     if (_screen != ScreenId.pinLogin) return;
     if (!_state.pin.enabled) return;
-    _state = _state.copyWith(session: 'active', clearMessage: true);
-    _go(ScreenId.home);
+    final enabled = await isBiometricSettingEnabled();
+    if (!enabled) {
+      _state = _state.copyWith(message: S.langCode == 'en' ? 'Biometric is not enabled in settings.' : 'Biometrik belum diaktifkan di pengaturan.');
+      notifyListeners();
+      return;
+    }
+    final ok = await biometric.authenticate(
+      reason: S.langCode == 'en' ? 'Verify fingerprint to sign in to DOKA' : 'Verifikasi sidik jari untuk masuk ke DOKA',
+    );
+    if (ok) {
+      _state = _state.copyWith(session: 'active', clearMessage: true);
+      _go(ScreenId.home);
+    } else {
+      _state = _state.copyWith(message: S.langCode == 'en' ? 'Biometric verification failed.' : 'Verifikasi sidik jari gagal.');
+      notifyListeners();
+    }
   }
 
   Future<void> switchAccount() async {
