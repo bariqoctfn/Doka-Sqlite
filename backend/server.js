@@ -1,24 +1,24 @@
 ﻿/**
- * DOKA backend (MySQL)
+ * DOKA backend (SQLite)
  * Run:
- *   npm install
- *   set env vars (see .env.example) then: node server.js
+ *   npm install   (no external deps required)
+ *   node server.js
+ *
+ * Env (optional):
+ *   PORT=3000
+ *   DB_PATH=./data/doka.db
  */
 const http = require('http');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { URL } = require('url');
-const mysql = require('mysql2/promise');
+const { DatabaseSync } = require('node:sqlite');
 
 const PORT = process.env.PORT || 3000;
-const DB = {
-  host: process.env.DB_HOST || '127.0.0.1',
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'doka',
-};
+const DB_PATH = path.resolve(__dirname, process.env.DB_PATH || './data/doka.db');
 
-let pool;
+let db;
 let csrfToken = crypto.randomBytes(16).toString('hex');
 const otps = new Map(); // emailLower -> { code, expiresAt }
 
@@ -46,27 +46,36 @@ function hashPassword(password, salt) { return crypto.createHash('sha256').updat
 function normalizeEmail(email) { return String(email || '').trim().toLowerCase(); }
 function id(prefix) { return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 function asInt(v, def = 0) { const n = Number(String(v ?? '').replace(/[^0-9-]/g, '')); return Number.isFinite(n) ? Math.trunc(n) : def; }
+function toIso(v) {
+  if (v == null || v === '') return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+function toIsoOrNow(v) { return toIso(v) || new Date().toISOString(); }
 
-async function getUserByEmail(email) {
+function rows(sql, ...params) { return db.prepare(sql).all(...params); }
+function row(sql, ...params) { return db.prepare(sql).get(...params); }
+function run(sql, ...params) { return db.prepare(sql).run(...params); }
+
+function getUserByEmail(email) {
   const e = normalizeEmail(email);
   if (!e) return null;
-  const [rows] = await pool.query('SELECT id, full_name, username, email FROM users WHERE email=? LIMIT 1', [e]);
-  return rows[0] || null;
+  return row('SELECT id, full_name, username, email FROM users WHERE email=? LIMIT 1', e) || null;
 }
 
 const DEFAULT_WALLETS = [
-  ['wondr by BNI','bank','bni'],
-  ['BCA','bank','bca'],
-  ['ShopeePay','ewallet','shopee'],
-  ['gopay','ewallet','gopay'],
-  ['BRImo','bank','bri'],
-  ['DANA','ewallet','dana'],
-  ['OVO','ewallet','ovo'],
+  ['wondr by BNI', 'bank', 'bni'],
+  ['BCA', 'bank', 'bca'],
+  ['ShopeePay', 'ewallet', 'shopee'],
+  ['gopay', 'ewallet', 'gopay'],
+  ['BRImo', 'bank', 'bri'],
+  ['DANA', 'ewallet', 'dana'],
+  ['OVO', 'ewallet', 'ovo'],
 ];
 
-async function ensureDefaultWalletsForUser(userId) {
-  const [rows] = await pool.query('SELECT id, name, color_key FROM wallets WHERE user_id=?', [userId]);
-  const has = (d) => rows.some((r) => {
+function ensureDefaultWalletsForUser(userId) {
+  const existing = rows('SELECT id, name, color_key FROM wallets WHERE user_id=?', userId);
+  const has = (d) => existing.some((r) => {
     const rk = String(r.color_key || '').toLowerCase();
     const rn = String(r.name || '').toLowerCase();
     const dk = String(d[2]).toLowerCase();
@@ -80,87 +89,104 @@ async function ensureDefaultWalletsForUser(userId) {
     if (dk === 'ovo') return rn.includes('ovo');
     return false;
   });
+  const now = new Date().toISOString();
   for (const d of DEFAULT_WALLETS) {
     if (has(d)) continue;
     const wid = 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    await pool.query('INSERT INTO wallets (id,user_id,name,type,balance,color_key) VALUES (?,?,?,?,?,?)', [wid, userId, d[0], d[1], 0, d[2]]);
+    run('INSERT INTO wallets (id,user_id,name,type,balance,color_key,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)', wid, userId, d[0], d[1], 0, d[2], now, now);
   }
 }
 
-async function initDb() {
-  pool = mysql.createPool({ ...DB, waitForConnections: true, connectionLimit: 10, namedPlaceholders: true });
-  // quick check
-  await pool.query('SELECT 1');
-  await pool.query(`CREATE TABLE IF NOT EXISTS users (
-    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    full_name VARCHAR(120) NOT NULL,
-    username VARCHAR(60) NOT NULL UNIQUE,
-    email VARCHAR(190) NOT NULL UNIQUE,
-    password_hash CHAR(64) NOT NULL,
-    salt VARCHAR(32) NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+function initDb() {
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  db = new DatabaseSync(DB_PATH);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA busy_timeout = 5000;');
+
+  db.exec(`CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    full_name TEXT NOT NULL,
+    username TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
-  await pool.query(`CREATE TABLE IF NOT EXISTS wallets (
-    id VARCHAR(64) PRIMARY KEY,
-    user_id BIGINT UNSIGNED NULL,
-    name VARCHAR(100) NOT NULL,
-    type VARCHAR(30) NOT NULL,
-    balance BIGINT NOT NULL DEFAULT 0,
-    color_key VARCHAR(30) NOT NULL DEFAULT 'purple',
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+
+  db.exec(`CREATE TABLE IF NOT EXISTS wallets (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NULL,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    balance INTEGER NOT NULL DEFAULT 0,
+    color_key TEXT NOT NULL DEFAULT 'purple',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   )`);
-  await pool.query(`CREATE TABLE IF NOT EXISTS transactions (
-    id VARCHAR(64) PRIMARY KEY,
-    user_id BIGINT UNSIGNED NULL,
-    wallet_id VARCHAR(64) NOT NULL,
-    title VARCHAR(160) NOT NULL,
-    amount BIGINT NOT NULL,
-    kind ENUM('income','expense') NOT NULL,
-    category VARCHAR(60) NOT NULL,
+
+  db.exec(`CREATE TABLE IF NOT EXISTS transactions (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NULL,
+    wallet_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('income','expense')),
+    category TEXT NOT NULL,
     note TEXT NULL,
-    date DATETIME NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    date TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (wallet_id) REFERENCES wallets(id) ON DELETE CASCADE
   )`);
-  await pool.query(`CREATE TABLE IF NOT EXISTS user_plans (
-    user_id BIGINT UNSIGNED PRIMARY KEY,
-    monthly_budget BIGINT NOT NULL DEFAULT 0,
-    notif_enabled TINYINT(1) NOT NULL DEFAULT 1,
-    savings_target BIGINT NOT NULL DEFAULT 0,
-    savings_period VARCHAR(20) NOT NULL DEFAULT 'Bulanan',
-    savings_saved BIGINT NOT NULL DEFAULT 0,
-    period_target BIGINT NOT NULL DEFAULT 0,
-    period_saved BIGINT NOT NULL DEFAULT 0,
-    savings_wallet_id VARCHAR(64) NULL,
+
+  db.exec(`CREATE TABLE IF NOT EXISTS user_plans (
+    user_id INTEGER PRIMARY KEY,
+    monthly_budget INTEGER NOT NULL DEFAULT 0,
+    notif_enabled INTEGER NOT NULL DEFAULT 1,
+    savings_target INTEGER NOT NULL DEFAULT 0,
+    savings_period TEXT NOT NULL DEFAULT 'Bulanan',
+    savings_saved INTEGER NOT NULL DEFAULT 0,
+    period_target INTEGER NOT NULL DEFAULT 0,
+    period_saved INTEGER NOT NULL DEFAULT 0,
+    savings_wallet_id TEXT NULL,
     completed_plans_json TEXT NULL,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    budget_start_date TEXT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   )`);
-  await pool.query(`CREATE TABLE IF NOT EXISTS savings_deposits (
-    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    user_id BIGINT UNSIGNED NOT NULL,
-    amount BIGINT NOT NULL,
-    date DATETIME NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_dep_user (user_id)
+
+  db.exec(`CREATE TABLE IF NOT EXISTS savings_deposits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    amount INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   )`);
-  // Safe migration for existing DBs (add user_id columns/indexes if missing).
+
+  // Safe migration for existing DBs (add columns/indexes if missing).
   for (const sql of [
-    "ALTER TABLE wallets ADD COLUMN user_id BIGINT UNSIGNED NULL",
-    "ALTER TABLE transactions ADD COLUMN user_id BIGINT UNSIGNED NULL",
-    "ALTER TABLE wallets ADD INDEX idx_wallets_user (user_id)",
-    "ALTER TABLE transactions ADD INDEX idx_txn_user (user_id)",
+    "ALTER TABLE wallets ADD COLUMN user_id INTEGER NULL",
+    "ALTER TABLE transactions ADD COLUMN user_id INTEGER NULL",
     "ALTER TABLE user_plans ADD COLUMN completed_plans_json TEXT NULL",
-    "ALTER TABLE user_plans ADD COLUMN budget_start_date DATETIME NULL",
-  ]) { try { await pool.query(sql); } catch (_) {} }
+    "ALTER TABLE user_plans ADD COLUMN budget_start_date TEXT NULL",
+  ]) { try { db.exec(sql); } catch (_) {} }
+
+  db.exec('CREATE INDEX IF NOT EXISTS idx_wallets_user ON wallets(user_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_txn_user ON transactions(user_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_txn_wallet ON transactions(wallet_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_dep_user ON savings_deposits(user_id)');
 }
 
-async function getBootstrap(userId) {
-  await ensureDefaultWalletsForUser(userId);
-  const [wallets] = await pool.query('SELECT id,name,type,balance,color_key AS colorKey FROM wallets WHERE user_id=? ORDER BY created_at ASC', [userId]);
-  const [txns] = await pool.query('SELECT id,wallet_id AS walletId,title,amount,kind,category,note,date FROM transactions WHERE user_id=? ORDER BY date DESC, created_at DESC LIMIT 200', [userId]);
+function getBootstrap(userId) {
+  ensureDefaultWalletsForUser(userId);
+  const wallets = rows('SELECT id,name,type,balance,color_key AS colorKey FROM wallets WHERE user_id=? ORDER BY created_at ASC, rowid ASC', userId);
+  const txns = rows('SELECT id,wallet_id AS walletId,title,amount,kind,category,note,date FROM transactions WHERE user_id=? ORDER BY date DESC, created_at DESC LIMIT 200', userId)
+    .map((t) => ({ ...t, date: toIsoOrNow(t.date) }));
   return { wallets, txns };
 }
-
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   try {
@@ -168,41 +194,46 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, X-CSRF-TOKEN' });
       return res.end();
     }
-    if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, service: 'doka-backend', db: 'mysql' });
+    if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, service: 'doka-backend', db: 'sqlite' });
     if (req.method === 'GET' && (url.pathname === '/api/bootstrap' || url.pathname === '/bootstrap')) {
       const email = String(url.searchParams.get('email') || '').trim();
-      const user = await getUserByEmail(email);
+      const user = getUserByEmail(email);
       if (!user) return json(res, 401, { ok: false, message: 'User tidak ditemukan / email wajib.' });
-      const data = await getBootstrap(user.id);
+      const data = getBootstrap(user.id);
       return json(res, 200, { ok: true, csrf: csrfToken, data });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/reset-data') {
       const body = await readBody(req);
-      const user = await getUserByEmail(body.email);
+      const user = getUserByEmail(body.email);
       if (!user) return json(res, 401, { ok: false, message: 'User tidak ditemukan / email wajib.' });
-      await pool.query('DELETE FROM transactions WHERE user_id=?', [user.id]);
-      await pool.query('DELETE FROM wallets WHERE user_id=?', [user.id]);
-      await pool.query('DELETE FROM savings_deposits WHERE user_id=?', [user.id]);
-      await pool.query('DELETE FROM user_plans WHERE user_id=?', [user.id]);
-      await ensureDefaultWalletsForUser(user.id);
-      const data = await getBootstrap(user.id);
+      db.exec('BEGIN');
+      try {
+        run('DELETE FROM transactions WHERE user_id=?', user.id);
+        run('DELETE FROM wallets WHERE user_id=?', user.id);
+        run('DELETE FROM savings_deposits WHERE user_id=?', user.id);
+        run('DELETE FROM user_plans WHERE user_id=?', user.id);
+        db.exec('COMMIT');
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+        throw e;
+      }
+      const data = getBootstrap(user.id);
       return json(res, 200, { ok: true, data });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/plan') {
       const email = String(url.searchParams.get('email') || '').trim();
-      const user = await getUserByEmail(email);
+      const user = getUserByEmail(email);
       if (!user) return json(res, 401, { ok: false, message: 'User tidak ditemukan / email wajib.' });
-      const [rows] = await pool.query('SELECT monthly_budget, notif_enabled, savings_target, savings_period, savings_saved, period_target, period_saved, savings_wallet_id, completed_plans_json, budget_start_date FROM user_plans WHERE user_id=? LIMIT 1', [user.id]);
-      const [deps] = await pool.query('SELECT amount, date FROM savings_deposits WHERE user_id=? ORDER BY date ASC, id ASC', [user.id]);
-      const p = rows[0] || {};
+      const p = row('SELECT monthly_budget, notif_enabled, savings_target, savings_period, savings_saved, period_target, period_saved, savings_wallet_id, completed_plans_json, budget_start_date FROM user_plans WHERE user_id=? LIMIT 1', user.id) || {};
+      const deps = rows('SELECT amount, date FROM savings_deposits WHERE user_id=? ORDER BY date ASC, id ASC', user.id);
       let completedPlans = [];
       try { completedPlans = JSON.parse(p.completed_plans_json || '[]'); if (!Array.isArray(completedPlans)) completedPlans = []; } catch (_) { completedPlans = []; }
       return json(res, 200, { ok: true, plan: {
         monthlyBudget: Number(p.monthly_budget || 0),
         notifEnabled: p.notif_enabled == null ? true : !!Number(p.notif_enabled),
-        budgetStartDate: p.budget_start_date ? new Date(p.budget_start_date).toISOString() : null,
+        budgetStartDate: toIso(p.budget_start_date),
         savings: {
           target: Number(p.savings_target || 0),
           period: p.savings_period || 'Bulanan',
@@ -210,7 +241,7 @@ const server = http.createServer(async (req, res) => {
           periodTarget: Number(p.period_target || 0),
           periodSaved: Number(p.period_saved || 0),
           walletId: p.savings_wallet_id || null,
-          history: deps.map(d => ({ amount: Number(d.amount || 0), date: new Date(d.date).toISOString() })),
+          history: deps.map(d => ({ amount: Number(d.amount || 0), date: toIsoOrNow(d.date) })),
           completedPlans,
         }
       }});
@@ -218,11 +249,11 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && url.pathname === '/api/plan/simpan') {
       const body = await readBody(req);
-      const user = await getUserByEmail(body.email);
+      const user = getUserByEmail(body.email);
       if (!user) return json(res, 401, { ok: false, message: 'User tidak ditemukan / email wajib.' });
       const monthlyBudget = Math.max(0, asInt(body.monthlyBudget, 0));
       const notifEnabled = body.notifEnabled === false ? 0 : 1;
-      const budgetStartDate = body.budgetStartDate ? new Date(String(body.budgetStartDate)) : null;
+      const budgetStartDate = toIso(body.budgetStartDate);
       const s = body.savings || {};
       const target = Math.max(0, asInt(s.target, 0));
       const period = String(s.period || 'Bulanan');
@@ -231,20 +262,39 @@ const server = http.createServer(async (req, res) => {
       const periodSaved = Math.max(0, asInt(s.periodSaved, 0));
       const walletId = s.walletId ? String(s.walletId) : null;
       const completedPlansJson = JSON.stringify(Array.isArray(s.completedPlans) ? s.completedPlans : []);
-      await pool.query(
-        `INSERT INTO user_plans (user_id, monthly_budget, notif_enabled, savings_target, savings_period, savings_saved, period_target, period_saved, savings_wallet_id, completed_plans_json, budget_start_date)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?)
-         ON DUPLICATE KEY UPDATE monthly_budget=VALUES(monthly_budget), notif_enabled=VALUES(notif_enabled), savings_target=VALUES(savings_target), savings_period=VALUES(savings_period), savings_saved=VALUES(savings_saved), period_target=VALUES(period_target), period_saved=VALUES(period_saved), savings_wallet_id=VALUES(savings_wallet_id), completed_plans_json=VALUES(completed_plans_json), budget_start_date=VALUES(budget_start_date)`,
-        [user.id, monthlyBudget, notifEnabled, target, period, saved, periodTarget, periodSaved, walletId, completedPlansJson, budgetStartDate]
-      );
-      // Replace deposits history (simple source-of-truth sync)
+      const now = new Date().toISOString();
       const history = Array.isArray(s.history) ? s.history : [];
-      await pool.query('DELETE FROM savings_deposits WHERE user_id=?', [user.id]);
-      for (const h of history) {
-        const amt = Math.max(0, asInt(h.amount, 0));
-        const dt = new Date(String(h.date || new Date().toISOString()));
-        if (amt <= 0) continue;
-        await pool.query('INSERT INTO savings_deposits (user_id, amount, date) VALUES (?,?,?)', [user.id, amt, dt]);
+
+      db.exec('BEGIN');
+      try {
+        run(
+          `INSERT INTO user_plans (user_id, monthly_budget, notif_enabled, savings_target, savings_period, savings_saved, period_target, period_saved, savings_wallet_id, completed_plans_json, budget_start_date, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             monthly_budget=excluded.monthly_budget,
+             notif_enabled=excluded.notif_enabled,
+             savings_target=excluded.savings_target,
+             savings_period=excluded.savings_period,
+             savings_saved=excluded.savings_saved,
+             period_target=excluded.period_target,
+             period_saved=excluded.period_saved,
+             savings_wallet_id=excluded.savings_wallet_id,
+             completed_plans_json=excluded.completed_plans_json,
+             budget_start_date=excluded.budget_start_date,
+             updated_at=excluded.updated_at`,
+          user.id, monthlyBudget, notifEnabled, target, period, saved, periodTarget, periodSaved, walletId, completedPlansJson, budgetStartDate, now
+        );
+        run('DELETE FROM savings_deposits WHERE user_id=?', user.id);
+        for (const h of history) {
+          const amt = Math.max(0, asInt(h.amount, 0));
+          const dt = toIsoOrNow(h.date);
+          if (amt <= 0) continue;
+          run('INSERT INTO savings_deposits (user_id, amount, date) VALUES (?,?,?)', user.id, amt, dt);
+        }
+        db.exec('COMMIT');
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+        throw e;
       }
       return json(res, 200, { ok: true });
     }
@@ -258,10 +308,10 @@ const server = http.createServer(async (req, res) => {
       if (!fullName || !username || !email || !password) return json(res, 400, { message: 'Semua field wajib diisi.' });
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return json(res, 400, { message: 'Format email tidak valid.' });
       if (password.length < 6) return json(res, 400, { message: 'Password minimal 6 karakter.' });
-      const [existing] = await pool.query('SELECT id FROM users WHERE email = ? OR username = ? LIMIT 1', [email, username]);
-      if (existing.length) return json(res, 409, { message: 'Email/Username sudah terdaftar' });
+      const existing = row('SELECT id FROM users WHERE email = ? OR username = ? LIMIT 1', email, username);
+      if (existing) return json(res, 409, { message: 'Email/Username sudah terdaftar' });
       const salt = crypto.randomBytes(8).toString('hex');
-      await pool.query('INSERT INTO users (full_name, username, email, password_hash, salt) VALUES (?,?,?,?,?)', [fullName, username, email, hashPassword(password, salt), salt]);
+      run('INSERT INTO users (full_name, username, email, password_hash, salt, created_at) VALUES (?,?,?,?,?,?)', fullName, username, email, hashPassword(password, salt), salt, new Date().toISOString());
       return json(res, 201, { user: { fullName, username, email } });
     }
 
@@ -270,9 +320,8 @@ const server = http.createServer(async (req, res) => {
       const identifier = String(body.identifier || '').trim().toLowerCase();
       const password = String(body.password || '');
       if (!identifier || !password) return json(res, 400, { message: 'User/Email dan password wajib diisi.' });
-      const [rows] = await pool.query('SELECT full_name, username, email, password_hash, salt FROM users WHERE LOWER(email)=? OR LOWER(username)=? LIMIT 1', [identifier, identifier]);
-      if (!rows.length || rows[0].password_hash !== hashPassword(password, rows[0].salt)) return json(res, 401, { message: 'User/Email atau password salah' });
-      const u = rows[0];
+      const u = row('SELECT full_name, username, email, password_hash, salt FROM users WHERE LOWER(email)=? OR LOWER(username)=? LIMIT 1', identifier, identifier);
+      if (!u || u.password_hash !== hashPassword(password, u.salt)) return json(res, 401, { message: 'User/Email atau password salah' });
       return json(res, 200, { user: { fullName: u.full_name, username: u.username, email: u.email }, csrf: csrfToken });
     }
 
@@ -293,14 +342,13 @@ const server = http.createServer(async (req, res) => {
       const newPassword = String(body.newPassword || '');
       if (!email) return json(res, 400, { ok: false, message: 'Email wajib diisi.' });
       if (newPassword.length < 6) return json(res, 400, { ok: false, message: 'Password baru minimal 6 karakter.' });
-      const [rows] = await pool.query('SELECT * FROM users WHERE email=? LIMIT 1', [email]);
-      if (!rows.length) return json(res, 404, { ok: false, message: 'Akun tidak ditemukan.' });
-      const u = rows[0];
+      const u = row('SELECT * FROM users WHERE email=? LIMIT 1', email);
+      if (!u) return json(res, 404, { ok: false, message: 'Akun tidak ditemukan.' });
       const ok = hashPassword(oldPassword, u.salt) === u.password_hash;
       if (!ok) return json(res, 401, { ok: false, message: 'Password saat ini salah.' });
       const salt = crypto.randomBytes(8).toString('hex');
       const hash = hashPassword(newPassword, salt);
-      await pool.query('UPDATE users SET password_hash=?, salt=? WHERE id=?', [hash, salt, u.id]);
+      run('UPDATE users SET password_hash=?, salt=? WHERE id=?', hash, salt, u.id);
       return json(res, 200, { ok: true });
     }
 
@@ -310,11 +358,11 @@ const server = http.createServer(async (req, res) => {
       const newPassword = String(body.newPassword || '');
       if (!email) return json(res, 400, { ok: false, message: 'Email wajib diisi.' });
       if (newPassword.length < 6) return json(res, 400, { ok: false, message: 'Password baru minimal 6 karakter.' });
-      const [rows] = await pool.query('SELECT id FROM users WHERE email=? LIMIT 1', [email]);
-      if (!rows.length) return json(res, 404, { ok: false, message: 'Akun tidak ditemukan.' });
+      const u = row('SELECT id FROM users WHERE email=? LIMIT 1', email);
+      if (!u) return json(res, 404, { ok: false, message: 'Akun tidak ditemukan.' });
       const salt = crypto.randomBytes(8).toString('hex');
       const hash = hashPassword(newPassword, salt);
-      await pool.query('UPDATE users SET password_hash=?, salt=? WHERE email=?', [hash, salt, email]);
+      run('UPDATE users SET password_hash=?, salt=? WHERE email=?', hash, salt, email);
       return json(res, 200, { ok: true });
     }
 
@@ -322,15 +370,22 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const email = normalizeEmail(body.email);
       if (!email) return json(res, 400, { ok: false, message: 'Email wajib diisi.' });
-      const user = await getUserByEmail(email);
-      if (user) {
-        await pool.query('DELETE FROM transactions WHERE user_id=?', [user.id]);
-        await pool.query('DELETE FROM wallets WHERE user_id=?', [user.id]);
-        await pool.query('DELETE FROM savings_deposits WHERE user_id=?', [user.id]);
-        await pool.query('DELETE FROM user_plans WHERE user_id=?', [user.id]);
-        await pool.query('DELETE FROM users WHERE id=?', [user.id]);
-      } else {
-        await pool.query('DELETE FROM users WHERE email=?', [email]);
+      const user = getUserByEmail(email);
+      db.exec('BEGIN');
+      try {
+        if (user) {
+          run('DELETE FROM transactions WHERE user_id=?', user.id);
+          run('DELETE FROM wallets WHERE user_id=?', user.id);
+          run('DELETE FROM savings_deposits WHERE user_id=?', user.id);
+          run('DELETE FROM user_plans WHERE user_id=?', user.id);
+          run('DELETE FROM users WHERE id=?', user.id);
+        } else {
+          run('DELETE FROM users WHERE email=?', email);
+        }
+        db.exec('COMMIT');
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+        throw e;
       }
       return json(res, 200, { ok: true });
     }
@@ -341,22 +396,27 @@ const server = http.createServer(async (req, res) => {
       if (!/^\d{4,6}$/.test(otp)) return json(res, 400, { ok: false, message: 'Kode OTP salah atau kedaluwarsa' });
       return json(res, 200, { ok: true });
     }
-
     if (req.method === 'POST' && (url.pathname === '/dompet/hapus' || url.pathname === '/api/dompet/hapus')) {
       const body = await readBody(req);
-      const user = await getUserByEmail(body.email);
+      const user = getUserByEmail(body.email);
       if (!user) return json(res, 401, { ok: false, message: 'User tidak ditemukan / email wajib.' });
       const walletId = String(body.id || '').trim();
       if (!walletId) return json(res, 400, { ok: false, message: 'ID dompet wajib.' });
-      // also delete its transactions to keep consistency
-      await pool.query('DELETE FROM transactions WHERE wallet_id=? AND user_id=?', [walletId, user.id]);
-      await pool.query('DELETE FROM wallets WHERE id=? AND user_id=?', [walletId, user.id]);
+      db.exec('BEGIN');
+      try {
+        run('DELETE FROM transactions WHERE wallet_id=? AND user_id=?', walletId, user.id);
+        run('DELETE FROM wallets WHERE id=? AND user_id=?', walletId, user.id);
+        db.exec('COMMIT');
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+        throw e;
+      }
       return json(res, 200, { ok: true, id: walletId });
     }
 
     if (req.method === 'POST' && (url.pathname === '/dompet/simpan' || url.pathname === '/api/dompet/simpan')) {
       const body = await readBody(req);
-      const user = await getUserByEmail(body.email);
+      const user = getUserByEmail(body.email);
       if (!user) return json(res, 401, { ok: false, message: 'User tidak ditemukan / email wajib.' });
       const name = String(body.name || '').trim();
       const type = String(body.type || 'other').trim();
@@ -364,59 +424,58 @@ const server = http.createServer(async (req, res) => {
       const colorKey = String(body.colorKey || 'purple').trim();
       if (!name) return json(res, 400, { ok: false, message: 'Nama dompet wajib diisi.' });
       const walletId = String(body.id || id('w'));
+      const now = new Date().toISOString();
       // prevent overwriting another user's wallet
-      const [own] = await pool.query('SELECT id FROM wallets WHERE id=? AND (user_id=? OR user_id IS NULL) LIMIT 1', [walletId, user.id]);
-      if (own.length) {
-        await pool.query('UPDATE wallets SET user_id=?, name=?, type=?, balance=?, color_key=? WHERE id=?', [user.id, name, type, balance, colorKey, walletId]);
+      const own = row('SELECT id FROM wallets WHERE id=? AND (user_id=? OR user_id IS NULL) LIMIT 1', walletId, user.id);
+      let finalId = walletId;
+      if (own) {
+        run('UPDATE wallets SET user_id=?, name=?, type=?, balance=?, color_key=?, updated_at=? WHERE id=?', user.id, name, type, balance, colorKey, now, walletId);
       } else {
         // if id exists for different user, generate a new id
-        const [exists] = await pool.query('SELECT id FROM wallets WHERE id=? LIMIT 1', [walletId]);
-        const finalId = exists.length ? id('w') : walletId;
-        await pool.query('INSERT INTO wallets (id,user_id,name,type,balance,color_key) VALUES (?,?,?,?,?,?)', [finalId, user.id, name, type, balance, colorKey]);
-        const [rows2] = await pool.query('SELECT id,name,type,balance,color_key AS colorKey FROM wallets WHERE id=? AND user_id=? LIMIT 1', [finalId, user.id]);
-        return json(res, 200, { ok: true, wallet: rows2[0], csrf: csrfToken });
+        const exists = row('SELECT id FROM wallets WHERE id=? LIMIT 1', walletId);
+        finalId = exists ? id('w') : walletId;
+        run('INSERT INTO wallets (id,user_id,name,type,balance,color_key,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)', finalId, user.id, name, type, balance, colorKey, now, now);
       }
-      const [rows] = await pool.query('SELECT id,name,type,balance,color_key AS colorKey FROM wallets WHERE id=? AND user_id=? LIMIT 1', [walletId, user.id]);
-      return json(res, 200, { ok: true, wallet: rows[0], csrf: csrfToken });
+      const wallet = row('SELECT id,name,type,balance,color_key AS colorKey FROM wallets WHERE id=? AND user_id=? LIMIT 1', finalId, user.id);
+      return json(res, 200, { ok: true, wallet, csrf: csrfToken });
     }
 
     if (req.method === 'POST' && (url.pathname === '/transaksi/simpan' || url.pathname === '/api/transaksi/simpan')) {
       const body = await readBody(req);
-      const user = await getUserByEmail(body.email);
+      const user = getUserByEmail(body.email);
       if (!user) return json(res, 401, { ok: false, message: 'User tidak ditemukan / email wajib.' });
       const title = String(body.title || '').trim();
       const amount = Math.max(0, asInt(body.amount, 0));
       const kind = String(body.kind || 'expense') === 'income' ? 'income' : 'expense';
       const category = String(body.category || 'Lainnya').trim();
       const walletId = String(body.walletId || '').trim();
-      const date = new Date(String(body.date || new Date().toISOString()));
+      const date = toIsoOrNow(body.date);
       const note = body.note ? String(body.note) : null;
       if (!title) return json(res, 400, { ok: false, message: 'Judul transaksi wajib diisi.' });
       if (amount <= 0) return json(res, 400, { ok: false, message: 'Nominal harus lebih dari 0.' });
-      const [wrows] = await pool.query('SELECT id,name,type,balance,color_key AS colorKey FROM wallets WHERE id=? AND user_id=? LIMIT 1', [walletId, user.id]);
-      if (!wrows.length) return json(res, 400, { ok: false, message: 'Dompet tidak ditemukan.' });
+      const w = row('SELECT id FROM wallets WHERE id=? AND user_id=? LIMIT 1', walletId, user.id);
+      if (!w) return json(res, 400, { ok: false, message: 'Dompet tidak ditemukan.' });
       const txnId = String(body.id || id('t'));
-      const conn = await pool.getConnection();
+      const now = new Date().toISOString();
+      db.exec('BEGIN');
       try {
-        await conn.beginTransaction();
-        await conn.query('INSERT INTO transactions (id,user_id,wallet_id,title,amount,kind,category,note,date) VALUES (?,?,?,?,?,?,?,?,?)', [txnId, user.id, walletId, title, amount, kind, category, note, date]);
+        run('INSERT INTO transactions (id,user_id,wallet_id,title,amount,kind,category,note,date,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)', txnId, user.id, walletId, title, amount, kind, category, note, date, now);
         const delta = kind === 'income' ? amount : -amount;
-        await conn.query('UPDATE wallets SET balance = balance + ? WHERE id=? AND user_id=?', [delta, walletId, user.id]);
-        await conn.commit();
+        run('UPDATE wallets SET balance = balance + ?, updated_at=? WHERE id=? AND user_id=?', delta, now, walletId, user.id);
+        db.exec('COMMIT');
       } catch (e) {
-        try { await conn.rollback(); } catch (_) {}
+        try { db.exec('ROLLBACK'); } catch (_) {}
         throw e;
-      } finally {
-        try { conn.release(); } catch (_) { try { conn.destroy(); } catch (_) {} }
       }
-      const [txnRows] = await pool.query('SELECT id,wallet_id AS walletId,title,amount,kind,category,note,date FROM transactions WHERE id=? AND user_id=? LIMIT 1', [txnId, user.id]);
-      const [walletRows] = await pool.query('SELECT id,name,type,balance,color_key AS colorKey FROM wallets WHERE id=? AND user_id=? LIMIT 1', [walletId, user.id]);
-      return json(res, 200, { ok: true, txn: txnRows[0], wallet: walletRows[0], csrf: csrfToken });
+      const txn = row('SELECT id,wallet_id AS walletId,title,amount,kind,category,note,date FROM transactions WHERE id=? AND user_id=? LIMIT 1', txnId, user.id);
+      const wallet = row('SELECT id,name,type,balance,color_key AS colorKey FROM wallets WHERE id=? AND user_id=? LIMIT 1', walletId, user.id);
+      if (txn) txn.date = toIsoOrNow(txn.date);
+      return json(res, 200, { ok: true, txn, wallet, csrf: csrfToken });
     }
 
     if (req.method === 'POST' && (url.pathname === '/transaksi/update' || url.pathname === '/api/transaksi/update')) {
       const body = await readBody(req);
-      const user = await getUserByEmail(body.email);
+      const user = getUserByEmail(body.email);
       if (!user) return json(res, 401, { ok: false, message: 'User tidak ditemukan / email wajib.' });
       const txnId = String(body.id || '').trim();
       const title = String(body.title || '').trim();
@@ -424,68 +483,57 @@ const server = http.createServer(async (req, res) => {
       const kind = String(body.kind || 'expense') === 'income' ? 'income' : 'expense';
       const category = String(body.category || 'Lainnya').trim();
       const walletId = String(body.walletId || '').trim();
-      const date = new Date(String(body.date || new Date().toISOString()));
+      const date = toIsoOrNow(body.date);
       const note = body.note ? String(body.note) : null;
       if (!txnId) return json(res, 400, { ok: false, message: 'ID transaksi wajib.' });
       if (!title) return json(res, 400, { ok: false, message: 'Judul transaksi wajib diisi.' });
       if (amount <= 0) return json(res, 400, { ok: false, message: 'Nominal harus lebih dari 0.' });
-      const conn = await pool.getConnection();
-      let txDone = false;
+      const now = new Date().toISOString();
+      db.exec('BEGIN');
       try {
-        await conn.beginTransaction();
-        const [oldRows] = await conn.query('SELECT id,wallet_id,amount,kind FROM transactions WHERE id=? AND user_id=? LIMIT 1', [txnId, user.id]);
-        if (!oldRows.length) { await conn.rollback(); txDone = true; return json(res, 404, { ok: false, message: 'Transaksi tidak ditemukan.' }); }
-        const prev = oldRows[0];
-        // rollback old
+        const prev = row('SELECT id,wallet_id,amount,kind FROM transactions WHERE id=? AND user_id=? LIMIT 1', txnId, user.id);
+        if (!prev) { db.exec('ROLLBACK'); return json(res, 404, { ok: false, message: 'Transaksi tidak ditemukan.' }); }
         const rollback = prev.kind === 'income' ? -Number(prev.amount) : Number(prev.amount);
-        await conn.query('UPDATE wallets SET balance = balance + ? WHERE id=? AND user_id=?', [rollback, prev.wallet_id, user.id]);
-        // apply new
-        const [wrows] = await conn.query('SELECT id FROM wallets WHERE id=? AND user_id=? LIMIT 1', [walletId, user.id]);
-        if (!wrows.length) { await conn.rollback(); txDone = true; return json(res, 400, { ok: false, message: 'Dompet tidak ditemukan.' }); }
-        await conn.query('UPDATE transactions SET wallet_id=?, title=?, amount=?, kind=?, category=?, note=?, date=? WHERE id=? AND user_id=?', [walletId, title, amount, kind, category, note, date, txnId, user.id]);
+        run('UPDATE wallets SET balance = balance + ?, updated_at=? WHERE id=? AND user_id=?', rollback, now, prev.wallet_id, user.id);
+        const w = row('SELECT id FROM wallets WHERE id=? AND user_id=? LIMIT 1', walletId, user.id);
+        if (!w) { db.exec('ROLLBACK'); return json(res, 400, { ok: false, message: 'Dompet tidak ditemukan.' }); }
+        run('UPDATE transactions SET wallet_id=?, title=?, amount=?, kind=?, category=?, note=?, date=? WHERE id=? AND user_id=?', walletId, title, amount, kind, category, note, date, txnId, user.id);
         const delta = kind === 'income' ? amount : -amount;
-        await conn.query('UPDATE wallets SET balance = balance + ? WHERE id=? AND user_id=?', [delta, walletId, user.id]);
-        await conn.commit();
-        txDone = true;
+        run('UPDATE wallets SET balance = balance + ?, updated_at=? WHERE id=? AND user_id=?', delta, now, walletId, user.id);
+        db.exec('COMMIT');
       } catch (e) {
-        if (!txDone) { try { await conn.rollback(); } catch (_) {} }
+        try { db.exec('ROLLBACK'); } catch (_) {}
         throw e;
-      } finally {
-        try { conn.release(); } catch (_) { try { conn.destroy(); } catch (_) {} }
       }
-      const [txnRows] = await pool.query('SELECT id,wallet_id AS walletId,title,amount,kind,category,note,date FROM transactions WHERE id=? AND user_id=? LIMIT 1', [txnId, user.id]);
-      const [walletRows] = await pool.query('SELECT id,name,type,balance,color_key AS colorKey FROM wallets WHERE id=? AND user_id=? LIMIT 1', [walletId, user.id]);
-      return json(res, 200, { ok: true, txn: txnRows[0], wallet: walletRows[0], csrf: csrfToken });
+      const txn = row('SELECT id,wallet_id AS walletId,title,amount,kind,category,note,date FROM transactions WHERE id=? AND user_id=? LIMIT 1', txnId, user.id);
+      const wallet = row('SELECT id,name,type,balance,color_key AS colorKey FROM wallets WHERE id=? AND user_id=? LIMIT 1', walletId, user.id);
+      if (txn) txn.date = toIsoOrNow(txn.date);
+      return json(res, 200, { ok: true, txn, wallet, csrf: csrfToken });
     }
 
     if (req.method === 'POST' && (url.pathname === '/transaksi/hapus' || url.pathname === '/api/transaksi/hapus')) {
       const body = await readBody(req);
-      const user = await getUserByEmail(body.email);
+      const user = getUserByEmail(body.email);
       if (!user) return json(res, 401, { ok: false, message: 'User tidak ditemukan / email wajib.' });
       const txnId = String(body.id || '').trim();
       if (!txnId) return json(res, 400, { ok: false, message: 'ID transaksi wajib.' });
-      const conn = await pool.getConnection();
       let walletId = null;
-      let txDone = false;
+      const now = new Date().toISOString();
+      db.exec('BEGIN');
       try {
-        await conn.beginTransaction();
-        const [oldRows] = await conn.query('SELECT id,wallet_id,amount,kind FROM transactions WHERE id=? AND user_id=? LIMIT 1', [txnId, user.id]);
-        if (!oldRows.length) { await conn.rollback(); txDone = true; return json(res, 404, { ok: false, message: 'Transaksi tidak ditemukan.' }); }
-        const prev = oldRows[0];
+        const prev = row('SELECT id,wallet_id,amount,kind FROM transactions WHERE id=? AND user_id=? LIMIT 1', txnId, user.id);
+        if (!prev) { db.exec('ROLLBACK'); return json(res, 404, { ok: false, message: 'Transaksi tidak ditemukan.' }); }
         walletId = prev.wallet_id;
         const rollback = prev.kind === 'income' ? -Number(prev.amount) : Number(prev.amount);
-        await conn.query('UPDATE wallets SET balance = balance + ? WHERE id=? AND user_id=?', [rollback, prev.wallet_id, user.id]);
-        await conn.query('DELETE FROM transactions WHERE id=? AND user_id=?', [txnId, user.id]);
-        await conn.commit();
-        txDone = true;
+        run('UPDATE wallets SET balance = balance + ?, updated_at=? WHERE id=? AND user_id=?', rollback, now, prev.wallet_id, user.id);
+        run('DELETE FROM transactions WHERE id=? AND user_id=?', txnId, user.id);
+        db.exec('COMMIT');
       } catch (e) {
-        if (!txDone) { try { await conn.rollback(); } catch (_) {} }
+        try { db.exec('ROLLBACK'); } catch (_) {}
         throw e;
-      } finally {
-        try { conn.release(); } catch (_) { try { conn.destroy(); } catch (_) {} }
       }
-      const [walletRows] = await pool.query('SELECT id,name,type,balance,color_key AS colorKey FROM wallets WHERE id=? AND user_id=? LIMIT 1', [walletId, user.id]);
-      return json(res, 200, { ok: true, id: txnId, wallet: walletRows[0] || null, csrf: csrfToken });
+      const wallet = row('SELECT id,name,type,balance,color_key AS colorKey FROM wallets WHERE id=? AND user_id=? LIMIT 1', walletId, user.id);
+      return json(res, 200, { ok: true, id: txnId, wallet: wallet || null, csrf: csrfToken });
     }
 
     return json(res, 404, { message: 'Not found' });
@@ -495,13 +543,11 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-initDb()
-  .then(() => {
-    server.listen(PORT, () => console.log(`DOKA backend (MySQL) listening on http://localhost:${PORT}`));
-  })
-  .catch((e) => {
-    console.error('Gagal konek MySQL:', e.message);
-    console.error('Pastikan MySQL aktif dan DB tersedia. Cek env: DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME');
-    process.exit(1);
-  });
-
+try {
+  initDb();
+  server.listen(PORT, () => console.log(`DOKA backend (SQLite) listening on http://localhost:${PORT} | db: ${DB_PATH}`));
+} catch (e) {
+  console.error('Gagal inisialisasi SQLite:', e.message);
+  console.error('Cek env DB_PATH (opsional) dan izin tulis folder database.');
+  process.exit(1);
+}

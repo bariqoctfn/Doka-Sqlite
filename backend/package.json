@@ -1,18 +1,14 @@
 ﻿{
-    "name":  "backend",
-    "version":  "1.0.0",
-    "description":  "",
-    "main":  "server.js",
-    "keywords":  [
-
-                 ],
-    "author":  "",
-    "license":  "ISC",
-    "type":  "commonjs",
-    "dependencies":  {
-                         "mysql2":  "^3.26.1"
-                     },
-    "scripts":  {
-                    "start":  "node server.js"
-                }
+  "name": "backend",
+  "version": "1.0.0",
+  "description": "DOKA backend (SQLite)",
+  "main": "server.js",
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {},
+  "scripts": {
+    "start": "node server.js"
+  }
 }

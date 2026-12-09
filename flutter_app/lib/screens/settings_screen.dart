@@ -2,6 +2,7 @@
 import '../state/app_controller.dart';
 import '../state/auth_state.dart';
 import '../state/finance_controller.dart';
+import '../services/recap_pdf_service.dart';
 import '../models/finance.dart';
 import '../services/secure_store.dart';
 import '../i18n/strings.dart';
@@ -387,34 +388,54 @@ class EStatementPage extends StatelessWidget {
             ]));
           });
         }),
-        _CardItem(icon: Icons.bar_chart_rounded, title: S.langCode == 'en' ? 'Monthly Financial Recap' : 'Rekap Keuangan Tiap Bulan', subtitle: S.langCode == 'en' ? 'Income and expense summary per month' : 'Ringkasan pemasukan dan pengeluaran per bulan', onTap: () {
+        _CardItem(icon: Icons.bar_chart_rounded, title: S.langCode == 'en' ? 'Monthly Financial Recap' : 'Rekap Keuangan Tiap Bulan', subtitle: S.langCode == 'en' ? 'Income and expense summary per month (max 6 months) + PDF' : 'Ringkasan pemasukan dan pengeluaran per bulan (maks. 6 bulan) + PDF', onTap: () {
           final txns = finance.txns;
+          final now = DateTime.now();
+          final months = <DateTime>[];
+          for (int i = 0; i < 6; i++) {
+            final d = DateTime(now.year, now.month - i, 1);
+            months.add(DateTime(d.year, d.month, 1));
+          }
           final map = <String, Map<String, int>>{};
-          final order = <String>[];
           for (final t in txns) {
             final key = '${t.date.year}-${t.date.month.toString().padLeft(2, '0')}';
-            if (!map.containsKey(key)) { map[key] = {'income': 0, 'expense': 0, 'year': t.date.year, 'month': t.date.month}; order.add(key); }
+            map.putIfAbsent(key, () => {'income': 0, 'expense': 0});
             map[key]![t.kind == 'income' ? 'income' : 'expense'] = (map[key]![t.kind == 'income' ? 'income' : 'expense'] ?? 0) + t.amount;
           }
-          order.sort((a,b)=>b.compareTo(a));
           showModalBottomSheet(context: context, showDragHandle: true, backgroundColor: Colors.white, isScrollControlled: true, builder: (ctx) {
-            return SizedBox(height: MediaQuery.of(ctx).size.height * 0.75, child: ListView(padding: const EdgeInsets.all(16), children: [
+            return SizedBox(height: MediaQuery.of(ctx).size.height * 0.78, child: ListView(padding: const EdgeInsets.all(16), children: [
               Text(S.langCode == 'en' ? 'Monthly Financial Recap' : 'Rekap Keuangan Tiap Bulan', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 4),
+              Text(S.langCode == 'en' ? 'Shows last 6 months. Download monthly PDF with full transactions.' : 'Menampilkan 6 bulan terakhir. Unduh PDF bulanan beserta seluruh transaksi.', style: const TextStyle(fontSize: 12, color: Color(0xFF6B7280))),
               const SizedBox(height: 12),
-              if (order.isEmpty) Text(S.langCode == 'en' ? 'No transactions yet.' : 'Belum ada transaksi.'),
-              ...order.map((k) {
-                final m = map[k]!;
-                final income = m['income'] ?? 0;
-                final expense = m['expense'] ?? 0;
-                final y = m['year'] ?? 0;
-                final mo = m['month'] ?? 1;
+              ...months.map((m) {
+                final key = '${m.year}-${m.month.toString().padLeft(2, '0')}';
+                final income = map[key]?['income'] ?? 0;
+                final expense = map[key]?['expense'] ?? 0;
+                final monthTxns = txns.where((t) => t.date.year == m.year && t.date.month == m.month).toList();
                 return Container(
                   margin: const EdgeInsets.only(bottom: 10),
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(color: const Color(0xFFF8F8FA), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFFE5E7EB))),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('${_monthName(mo)} $y', style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF1F1B2E))),
-                    const SizedBox(height: 8),
+                    Row(children: [
+                      Expanded(child: Text('${_monthName(m.month)} ${m.year}', style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF1F1B2E)))),
+                      TextButton.icon(
+                        onPressed: () async {
+                          await shareMonthlyRecapPdf(
+                            year: m.year,
+                            month: m.month,
+                            txns: monthTxns,
+                            en: S.langCode == 'en',
+                            walletNameById: (id) => finance.walletById(id)?.name,
+                          );
+                        },
+                        icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                        label: const Text('PDF'),
+                        style: TextButton.styleFrom(foregroundColor: const Color(0xFF5B21B6), padding: const EdgeInsets.symmetric(horizontal: 8)),
+                      ),
+                    ]),
+                    const SizedBox(height: 4),
                     Row(children: [
                       Expanded(child: Text(S.langCode == 'en' ? 'Income' : 'Pemasukan', style: const TextStyle(color: Color(0xFF6B7280), fontSize: 12))),
                       Text(_fmtRp(income), style: const TextStyle(color: Color(0xFF059669), fontWeight: FontWeight.w700)),
@@ -429,6 +450,8 @@ class EStatementPage extends StatelessWidget {
                       Expanded(child: Text(S.langCode == 'en' ? 'Balance' : 'Selisih', style: const TextStyle(color: Color(0xFF6B7280), fontSize: 12))),
                       Text(_fmtRp(income - expense), style: const TextStyle(color: Color(0xFF1F1B2E), fontWeight: FontWeight.w800)),
                     ]),
+                    const SizedBox(height: 4),
+                    Text(S.langCode == 'en' ? '${monthTxns.length} transaction(s)' : '${monthTxns.length} transaksi', style: const TextStyle(fontSize: 11, color: Color(0xFF6B7280))),
                   ]),
                 );
               }),
@@ -440,7 +463,29 @@ class EStatementPage extends StatelessWidget {
           final completed = s.completedPlans.reversed.toList();
           showModalBottomSheet(context: context, showDragHandle: true, backgroundColor: Colors.white, isScrollControlled: true, builder: (ctx) {
             return SizedBox(height: MediaQuery.of(ctx).size.height * 0.7, child: ListView(padding: const EdgeInsets.all(16), children: [
-              Text(S.langCode == 'en' ? 'Savings Plan History' : 'Riwayat Rencana Tabungan', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              Row(children: [
+                Expanded(child: Text(S.langCode == 'en' ? 'Savings Plan History' : 'Riwayat Rencana Tabungan', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800))),
+                if (s.history.isNotEmpty || s.completedPlans.isNotEmpty)
+                  TextButton.icon(
+                    onPressed: () async {
+                      final ok = await showDialog<bool>(context: ctx, builder: (dctx) => AlertDialog(
+                        title: Text(S.langCode == 'en' ? 'Delete savings history?' : 'Hapus riwayat tabungan?'),
+                        content: Text(S.langCode == 'en' ? 'All savings deposit history and completed plan history will be deleted.' : 'Semua riwayat setoran tabungan dan riwayat rencana selesai akan dihapus.'),
+                        actions: [
+                          TextButton(onPressed: ()=>Navigator.pop(dctx,false), child: Text(S.cancel)),
+                          ElevatedButton(onPressed: ()=>Navigator.pop(dctx,true), child: Text(S.delete)),
+                        ],
+                      ));
+                      if (ok == true) {
+                        await finance.clearSavingsHistory();
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      }
+                    },
+                    icon: const Icon(Icons.delete_outline, size: 18),
+                    label: Text(S.langCode == 'en' ? 'Delete history' : 'Hapus riwayat'),
+                    style: TextButton.styleFrom(foregroundColor: const Color(0xFFDC2626)),
+                  ),
+              ]),
               const SizedBox(height: 12),
               if (s.target > 0) Container(
                 margin: const EdgeInsets.only(bottom: 10),
@@ -743,10 +788,12 @@ String _fmtRp(int amount) {
     buf.write(s[i]);
     if (posFromEnd > 1 && posFromEnd % 3 == 1) buf.write('.');
   }
-  return 'Rp ';
+  final prefix = neg ? '-Rp ' : 'Rp ';
+  return prefix + buf.toString();
 }
 
 String _fmtDate(DateTime d) {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
-  return '  ';
+  final m = months[(d.month - 1).clamp(0, 11)];
+  return d.day.toString() + ' ' + m + ' ' + d.year.toString();
 }

@@ -1,40 +1,24 @@
-﻿import 'dart:convert';
-import 'package:http/http.dart' as http;
-import '../models/finance.dart';
+﻿import '../models/finance.dart';
+import 'local_db.dart';
 
+/// Local (offline) finance service backed by on-device SQLite.
+/// Keeps the same API shape as the previous HTTP service so controllers stay unchanged.
 class FinanceApiService {
-  final String baseUrl;
-  String? csrfToken;
+  String? csrfToken; // unused in local mode, kept for compatibility
   String? userEmail;
-  FinanceApiService({this.baseUrl = const String.fromEnvironment('DOKA_API_BASE', defaultValue: 'http://localhost:3000')});
+  String? lastError;
 
-  Uri _u(String path, [Map<String, String>? query]) {
-    final uri = Uri.parse('$baseUrl$path');
-    if (query == null || query.isEmpty) return uri;
-    return uri.replace(queryParameters: {...uri.queryParameters, ...query});
-  }
+  FinanceApiService();
 
-  Map<String, String> get _headers => {
-        'Content-Type': 'application/json',
-        if (csrfToken != null && csrfToken!.isNotEmpty) 'X-CSRF-TOKEN': csrfToken!,
-      };
+  final LocalDb _db = LocalDb.instance;
 
-  Map<String, dynamic> _withUser(Map<String, dynamic> body) {
-    final email = userEmail?.trim();
-    if (email != null && email.isNotEmpty) body['email'] = email;
-    return body;
-  }
+  String? get _email => userEmail?.trim().toLowerCase();
 
   Future<FinanceData?> bootstrap() async {
     try {
-      final email = userEmail?.trim();
-      if (email == null || email.isEmpty) return null; // per-user backend requires identity
-      final res = await http.get(_u('/api/bootstrap', {'email': email})).timeout(const Duration(seconds: 4));
-      if (res.statusCode != 200) return null;
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      csrfToken = body['csrf'] as String? ?? csrfToken;
-      final data = body['data'] as Map<String, dynamic>?;
-      if (data == null) return null;
+      final email = _email;
+      if (email == null || email.isEmpty) return null;
+      final data = await _db.bootstrap(email);
       return FinanceData.fromJson(data);
     } catch (_) {
       return null;
@@ -43,49 +27,39 @@ class FinanceApiService {
 
   Future<Wallet?> saveWallet(Wallet wallet) async {
     try {
-      final res = await http
-          .post(_u('/dompet/simpan'), headers: _headers, body: jsonEncode(_withUser(wallet.toJson())))
-          .timeout(const Duration(seconds: 4));
-      if (res.statusCode != 200) return null;
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      csrfToken = body['csrf'] as String? ?? csrfToken;
-      if (body['ok'] != true) return null;
-      return Wallet.fromJson(body['wallet'] as Map<String, dynamic>);
-    } catch (_) {
+      final email = _email;
+      if (email == null || email.isEmpty) return null;
+      final row = await _db.saveWallet(email: email, body: wallet.toJson());
+      return Wallet.fromJson(row);
+    } catch (e) {
+      lastError = e.toString();
       return null;
     }
   }
 
   Future<Map<String, dynamic>?> saveTxn(Txn txn) async {
     try {
-      final res = await http
-          .post(_u('/transaksi/simpan'), headers: _headers, body: jsonEncode(_withUser(txn.toJson())))
-          .timeout(const Duration(seconds: 4));
-      if (res.statusCode != 200) return null;
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      csrfToken = body['csrf'] as String? ?? csrfToken;
-      if (body['ok'] != true) return null;
+      final email = _email;
+      if (email == null || email.isEmpty) { lastError = 'Email user kosong.'; return null; }
+      final res = await _db.saveTxn(email: email, body: txn.toJson());
       return {
-        'txn': Txn.fromJson(body['txn'] as Map<String, dynamic>),
-        'wallet': Wallet.fromJson(body['wallet'] as Map<String, dynamic>),
+        'txn': Txn.fromJson((res['txn'] as Map).cast<String, dynamic>()),
+        'wallet': Wallet.fromJson((res['wallet'] as Map).cast<String, dynamic>()),
       };
-    } catch (_) {
+    } catch (e) {
+      lastError = e.toString();
       return null;
     }
   }
 
   Future<Map<String, dynamic>?> updateTxn(Txn txn) async {
     try {
-      final res = await http
-          .post(_u('/transaksi/update'), headers: _headers, body: jsonEncode(_withUser(txn.toJson())))
-          .timeout(const Duration(seconds: 4));
-      if (res.statusCode != 200) return null;
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      csrfToken = body['csrf'] as String? ?? csrfToken;
-      if (body['ok'] != true) return null;
+      final email = _email;
+      if (email == null || email.isEmpty) return null;
+      final res = await _db.updateTxn(email: email, body: txn.toJson());
       return {
-        'txn': Txn.fromJson(body['txn'] as Map<String, dynamic>),
-        'wallet': Wallet.fromJson(body['wallet'] as Map<String, dynamic>),
+        'txn': Txn.fromJson((res['txn'] as Map).cast<String, dynamic>()),
+        'wallet': Wallet.fromJson((res['wallet'] as Map).cast<String, dynamic>()),
       };
     } catch (_) {
       return null;
@@ -94,13 +68,10 @@ class FinanceApiService {
 
   Future<bool> deleteTxn(String id) async {
     try {
-      final res = await http
-          .post(_u('/transaksi/hapus'), headers: _headers, body: jsonEncode(_withUser({'id': id})))
-          .timeout(const Duration(seconds: 4));
-      if (res.statusCode != 200) return false;
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      csrfToken = body['csrf'] as String? ?? csrfToken;
-      return body['ok'] == true;
+      final email = _email;
+      if (email == null || email.isEmpty) return false;
+      await _db.deleteTxn(email: email, txnId: id);
+      return true;
     } catch (_) {
       return false;
     }
@@ -108,13 +79,9 @@ class FinanceApiService {
 
   Future<Map<String, dynamic>?> fetchPlan() async {
     try {
-      final email = userEmail?.trim();
+      final email = _email;
       if (email == null || email.isEmpty) return null;
-      final res = await http.get(_u('/api/plan', {'email': email})).timeout(const Duration(seconds: 4));
-      if (res.statusCode != 200) return null;
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      if (body['ok'] != true) return null;
-      return (body['plan'] as Map<String, dynamic>?) ?? <String, dynamic>{};
+      return await _db.fetchPlan(email);
     } catch (_) {
       return null;
     }
@@ -122,17 +89,10 @@ class FinanceApiService {
 
   Future<bool> savePlan({required int monthlyBudget, required bool notifEnabled, required Map<String, dynamic> savings, String? budgetStartDate}) async {
     try {
-      final res = await http
-          .post(_u('/api/plan/simpan'), headers: _headers, body: jsonEncode(_withUser({
-            'monthlyBudget': monthlyBudget,
-            'notifEnabled': notifEnabled,
-            'budgetStartDate': budgetStartDate,
-            'savings': savings,
-          })))
-          .timeout(const Duration(seconds: 4));
-      if (res.statusCode != 200) return false;
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      return body['ok'] == true;
+      final email = _email;
+      if (email == null || email.isEmpty) return false;
+      await _db.savePlan(email: email, monthlyBudget: monthlyBudget, notifEnabled: notifEnabled, savings: savings, budgetStartDate: budgetStartDate);
+      return true;
     } catch (_) {
       return false;
     }
@@ -140,13 +100,10 @@ class FinanceApiService {
 
   Future<FinanceData?> resetData() async {
     try {
-      final res = await http
-          .post(_u('/api/reset-data'), headers: _headers, body: jsonEncode(_withUser({})))
-          .timeout(const Duration(seconds: 6));
-      if (res.statusCode != 200) return null;
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      if (body['ok'] != true) return null;
-      return FinanceData.fromJson((body['data'] as Map<String, dynamic>? ?? {}));
+      final email = _email;
+      if (email == null || email.isEmpty) return null;
+      final data = await _db.resetData(email);
+      return FinanceData.fromJson(data);
     } catch (_) {
       return null;
     }
@@ -154,15 +111,12 @@ class FinanceApiService {
 
   Future<bool> deleteWallet(String id) async {
     try {
-      final res = await http
-          .post(_u('/dompet/hapus'), headers: _headers, body: jsonEncode(_withUser({'id': id})))
-          .timeout(const Duration(seconds: 4));
-      if (res.statusCode != 200) return false;
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      return body['ok'] == true;
+      final email = _email;
+      if (email == null || email.isEmpty) return false;
+      await _db.deleteWallet(email: email, walletId: id);
+      return true;
     } catch (_) {
       return false;
     }
   }
 }
-

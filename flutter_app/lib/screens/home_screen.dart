@@ -1167,6 +1167,29 @@ class _InsightTabState extends State<_InsightTab> {
               Expanded(child: Text(S.langCode == 'en' ? 'Savings history (${_periodLabel(s.period)})' : 'Riwayat tabungan (${_periodLabel(s.period)})', style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF1F1B2E)))),
               TextButton(onPressed: () { Navigator.pop(ctx); _openSavings(context); }, child: Text(S.edit)),
             ]),
+            if (s.history.isNotEmpty || s.completedPlans.isNotEmpty)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () async {
+                    final ok = await showDialog<bool>(context: ctx, builder: (dctx) => AlertDialog(
+                      title: Text(S.langCode == 'en' ? 'Delete savings history?' : 'Hapus riwayat tabungan?'),
+                      content: Text(S.langCode == 'en' ? 'All savings deposit history and completed plan history will be deleted.' : 'Semua riwayat setoran tabungan dan riwayat rencana selesai akan dihapus.'),
+                      actions: [
+                        TextButton(onPressed: ()=>Navigator.pop(dctx,false), child: Text(S.cancel)),
+                        ElevatedButton(onPressed: ()=>Navigator.pop(dctx,true), child: Text(S.delete)),
+                      ],
+                    ));
+                    if (ok == true) {
+                      await widget.finance.clearSavingsHistory();
+                      if (ctx.mounted) Navigator.pop(ctx);
+                    }
+                  },
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                  label: Text(S.langCode == 'en' ? 'Delete savings history' : 'Hapus riwayat tabungan'),
+                  style: TextButton.styleFrom(foregroundColor: const Color(0xFFDC2626), padding: EdgeInsets.zero),
+                ),
+              ),
             const SizedBox(height: 6),
             if (order.isEmpty)
               Container(width: double.infinity, padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)), child: Text(S.langCode == 'en' ? 'No savings history yet.' : 'Belum ada riwayat tabungan.', style: const TextStyle(color: Color(0xFF6B7280))))

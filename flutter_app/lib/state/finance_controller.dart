@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import '../models/finance.dart';
@@ -145,7 +145,8 @@ class FinanceController extends ChangeNotifier {
 
   Future<void> bindUser(String? email) async {
     final next = _normScope(email);
-    if (next == _scope && _loaded) return;
+    if (next == _scope && _loaded && _data.wallets.isNotEmpty) return;
+    if (next == _scope && _loaded && _data.wallets.isEmpty) { _loaded = false; }
     _scope = next;
     api.userEmail = email?.trim().toLowerCase();
     _loaded = false;
@@ -180,7 +181,7 @@ class FinanceController extends ChangeNotifier {
 
   /// Delete persisted finance/plan data for a specific account email.
   Future<void> deleteDataForEmail(String? email) async {
-    // MySQL-only mode: backend delete-account endpoint removes finance/plan rows.
+    // Mode lokal: penghapusan akun juga menghapus data finance/plan di database lokal.
     final scope = _normScope(email);
     if (scope == _scope) {
       _loaded = false;
@@ -208,6 +209,14 @@ class FinanceController extends ChangeNotifier {
     } catch (_) {
       _online = false;
       _data = FinanceData(wallets: const [], txns: const []);
+    }
+
+    // Pastikan 7 dompet default tetap ada (terutama setelah migrasi ke DB lokal).
+    if (_data.wallets.isEmpty) {
+      await _ensureDefaultWallets();
+    }
+    if (_data.wallets.isEmpty) {
+      _data = FinanceData.seeded();
     }
 
     try {
@@ -280,11 +289,11 @@ class FinanceController extends ChangeNotifier {
   }
 
   Future<void> _persist() async {
-    // MySQL-only mode: no local finance persistence.
+    // Mode lokal: data disimpan langsung ke SQLite lokal per operasi.
   }
 
   Future<void> _persistPlan() async {
-    // MySQL-only mode: persist plan/budget/savings to backend.
+    // Mode lokal: simpan plan/budget/savings ke SQLite lokal.
     try {
       await api.savePlan(monthlyBudget: _monthlyBudget, notifEnabled: _notifEnabled, savings: _savings.toJson(), budgetStartDate: _budgetStartDate?.toIso8601String());
     } catch (_) {}
@@ -363,6 +372,21 @@ class FinanceController extends ChangeNotifier {
     await _persistPlan();
   }
 
+  /// Hapus seluruh riwayat tabungan (history deposit + rencana selesai).
+  Future<void> clearSavingsHistory() async {
+    _savings = SavingsPlan(
+      target: _savings.target,
+      period: _savings.period,
+      saved: _savings.saved,
+      periodTarget: _savings.periodTarget,
+      periodSaved: _savings.periodSaved,
+      walletId: _savings.walletId,
+      history: const [],
+      completedPlans: const [],
+    );
+    notifyListeners();
+    await _persistPlan();
+  }
   /// Arsipkan rencana tabungan yang sudah tercapai lalu reset rencana aktif.
   Future<void> completeSavingsPlan() async {
     if (_savings.target <= 0) return;
@@ -402,7 +426,7 @@ class FinanceController extends ChangeNotifier {
     final saved = await api.saveWallet(w);
     if (saved == null) {
       _online = false;
-      return const SaveResult(ok: false, sync: SyncStatus.failed, message: 'Gagal menyimpan dompet (cek koneksi MySQL).');
+      return const SaveResult(ok: false, sync: SyncStatus.failed, message: 'Gagal menyimpan dompet (cek database lokal).');
     }
     _online = true;
     _data = FinanceData(wallets: [..._data.wallets.where((x) => x.id != saved.id), saved], txns: _data.txns);
@@ -417,7 +441,7 @@ class FinanceController extends ChangeNotifier {
     final saved = await api.saveWallet(updated);
     if (saved == null) {
       _online = false;
-      return const SaveResult(ok: false, sync: SyncStatus.failed, message: 'Gagal memperbarui dompet (cek koneksi MySQL).');
+      return const SaveResult(ok: false, sync: SyncStatus.failed, message: 'Gagal memperbarui dompet (cek database lokal).');
     }
     _online = true;
     _data = FinanceData(wallets: _data.wallets.map((w) => w.id == id ? saved : w).toList(), txns: _data.txns);
@@ -429,7 +453,7 @@ class FinanceController extends ChangeNotifier {
     final exists = _data.wallets.any((w) => w.id == id);
     if (!exists) return const SaveResult(ok: false, sync: SyncStatus.failed, message: 'Dompet tidak ditemukan.');
     final ok = await api.deleteWallet(id);
-    if (!ok) return const SaveResult(ok: false, sync: SyncStatus.failed, message: 'Gagal menghapus dompet (cek koneksi MySQL).');
+    if (!ok) return const SaveResult(ok: false, sync: SyncStatus.failed, message: 'Gagal menghapus dompet (cek database lokal).');
     _data = FinanceData(
       wallets: _data.wallets.where((w) => w.id != id).toList(),
       txns: _data.txns.where((t) => t.walletId != id).toList(),
@@ -462,7 +486,7 @@ class FinanceController extends ChangeNotifier {
     if (remote == null) {
       _online = false;
       notifyListeners();
-      return const SaveResult(ok: false, sync: SyncStatus.failed, message: 'Gagal menyimpan transaksi (cek koneksi MySQL).');
+      return SaveResult(ok: false, sync: SyncStatus.failed, message: 'Gagal menyimpan transaksi: ' + (api.lastError ?? 'cek database lokal.'));
     }
     final savedTxn = remote['txn'] as Txn;
     final savedWallet = remote['wallet'] as Wallet;
@@ -492,7 +516,7 @@ class FinanceController extends ChangeNotifier {
     if (remote == null) {
       _online = false;
       notifyListeners();
-      return const SaveResult(ok: false, sync: SyncStatus.failed, message: 'Gagal memperbarui transaksi (cek koneksi MySQL).');
+      return const SaveResult(ok: false, sync: SyncStatus.failed, message: 'Gagal memperbarui transaksi (cek database lokal).');
     }
     final savedTxn = remote['txn'] as Txn;
     _data = FinanceData(wallets: _data.wallets, txns: _data.txns.map((t) => t.id == id ? savedTxn : t).toList());
@@ -523,7 +547,7 @@ class FinanceController extends ChangeNotifier {
     if (!remoteOk) {
       _online = false;
       notifyListeners();
-      return const SaveResult(ok: false, sync: SyncStatus.failed, message: 'Gagal menghapus transaksi (cek koneksi MySQL).');
+      return const SaveResult(ok: false, sync: SyncStatus.failed, message: 'Gagal menghapus transaksi (cek database lokal).');
     }
     final fresh = await api.bootstrap();
     if (fresh != null) {

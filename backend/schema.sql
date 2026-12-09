@@ -1,65 +1,69 @@
--- DOKA MySQL schema
-CREATE DATABASE IF NOT EXISTS doka CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-USE doka;
+﻿-- DOKA SQLite schema
+PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS users (
-  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  full_name VARCHAR(120) NOT NULL,
-  username VARCHAR(60) NOT NULL UNIQUE,
-  email VARCHAR(190) NOT NULL UNIQUE,
-  password_hash CHAR(64) NOT NULL,
-  salt VARCHAR(32) NOT NULL,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  full_name TEXT NOT NULL,
+  username TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  salt TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS wallets (
-  id VARCHAR(64) PRIMARY KEY,
-  user_id BIGINT UNSIGNED NULL,
-  name VARCHAR(100) NOT NULL,
-  type VARCHAR(30) NOT NULL,
-  balance BIGINT NOT NULL DEFAULT 0,
-  color_key VARCHAR(30) NOT NULL DEFAULT 'purple',
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  INDEX idx_wallets_user (user_id)
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NULL,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL,
+  balance INTEGER NOT NULL DEFAULT 0,
+  color_key TEXT NOT NULL DEFAULT 'purple',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS transactions (
-  id VARCHAR(64) PRIMARY KEY,
-  user_id BIGINT UNSIGNED NULL,
-  wallet_id VARCHAR(64) NOT NULL,
-  title VARCHAR(160) NOT NULL,
-  amount BIGINT NOT NULL,
-  kind ENUM('income','expense') NOT NULL,
-  category VARCHAR(60) NOT NULL,
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NULL,
+  wallet_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('income','expense')),
+  category TEXT NOT NULL,
   note TEXT NULL,
-  date DATETIME NOT NULL,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  INDEX idx_txn_user (user_id),
-  INDEX idx_txn_wallet (wallet_id),
-  CONSTRAINT fk_txn_wallet FOREIGN KEY (wallet_id) REFERENCES wallets(id) ON DELETE CASCADE
+  date TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (wallet_id) REFERENCES wallets(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS user_plans (
-  user_id BIGINT UNSIGNED PRIMARY KEY,
-  monthly_budget BIGINT NOT NULL DEFAULT 0,
-  notif_enabled TINYINT(1) NOT NULL DEFAULT 1,
-  savings_target BIGINT NOT NULL DEFAULT 0,
-  savings_period VARCHAR(20) NOT NULL DEFAULT 'Bulanan',
-  savings_saved BIGINT NOT NULL DEFAULT 0,
-  period_target BIGINT NOT NULL DEFAULT 0,
-  period_saved BIGINT NOT NULL DEFAULT 0,
-  savings_wallet_id VARCHAR(64) NULL,
+  user_id INTEGER PRIMARY KEY,
+  monthly_budget INTEGER NOT NULL DEFAULT 0,
+  notif_enabled INTEGER NOT NULL DEFAULT 1,
+  savings_target INTEGER NOT NULL DEFAULT 0,
+  savings_period TEXT NOT NULL DEFAULT 'Bulanan',
+  savings_saved INTEGER NOT NULL DEFAULT 0,
+  period_target INTEGER NOT NULL DEFAULT 0,
+  period_saved INTEGER NOT NULL DEFAULT 0,
+  savings_wallet_id TEXT NULL,
   completed_plans_json TEXT NULL,
-  budget_start_date DATETIME NULL,
-  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  budget_start_date TEXT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS savings_deposits (
-  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  user_id BIGINT UNSIGNED NOT NULL,
-  amount BIGINT NOT NULL,
-  date DATETIME NOT NULL,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  INDEX idx_dep_user (user_id)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  amount INTEGER NOT NULL,
+  date TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+CREATE INDEX IF NOT EXISTS idx_wallets_user ON wallets(user_id);
+CREATE INDEX IF NOT EXISTS idx_txn_user ON transactions(user_id);
+CREATE INDEX IF NOT EXISTS idx_txn_wallet ON transactions(wallet_id);
+CREATE INDEX IF NOT EXISTS idx_dep_user ON savings_deposits(user_id);
