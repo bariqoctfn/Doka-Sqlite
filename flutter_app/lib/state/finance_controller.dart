@@ -211,14 +211,6 @@ class FinanceController extends ChangeNotifier {
       _data = FinanceData(wallets: const [], txns: const []);
     }
 
-    // Pastikan 7 dompet default tetap ada (terutama setelah migrasi ke DB lokal).
-    if (_data.wallets.isEmpty) {
-      await _ensureDefaultWallets();
-    }
-    if (_data.wallets.isEmpty) {
-      _data = FinanceData.seeded();
-    }
-
     try {
       final plan = await api.fetchPlan();
       if (plan != null) {
