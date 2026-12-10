@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import '../models/finance.dart';
 import '../services/secure_store.dart';
 import '../services/finance_api_service.dart';
+import '../services/notification_service.dart';
 
 enum SyncStatus { synced, localOnly, failed }
 
@@ -238,6 +239,8 @@ class FinanceController extends ChangeNotifier {
 
     _loaded = true;
     notifyListeners();
+    // sync notifikasi lokal (pengingat tabungan/anggaran)
+    try { await syncNotificationSchedules(); } catch (_) {}
   }
 
   Future<void> _ensureDefaultWallets() async {
@@ -295,6 +298,39 @@ class FinanceController extends ChangeNotifier {
     _notifEnabled = v;
     notifyListeners();
     await _persistPlan();
+    await NotificationService.instance.scheduleDailyBudgetReminder(enabled: v);
+    await NotificationService.instance.scheduleDailySavingsReminder(
+      enabled: v && _savings.target > 0,
+      message: 'Jangan lupa menabung hari ini.',
+    );
+  }
+
+  Future<void> _notifyTransaction(Txn txn, String walletName) async {
+    if (!_notifEnabled) return;
+    await NotificationService.instance.showTransactionSaved(kind: txn.kind, amount: txn.amount, walletName: walletName);
+  }
+
+  Future<void> _checkBudgetWarning() async {
+    if (!_notifEnabled) return;
+    if (_monthlyBudget <= 0) return;
+    final used = spentInCurrentBudgetPeriod();
+    final pct = ((used / _monthlyBudget) * 100).floor();
+    if (pct >= 80) {
+      final remaining = (_monthlyBudget - used).clamp(0, _monthlyBudget).toInt();
+      await NotificationService.instance.showBudgetWarning(percent: pct, remaining: remaining);
+    }
+  }
+
+  Future<void> syncNotificationSchedules() async {
+    if (!_notifEnabled) {
+      await NotificationService.instance.cancelAllReminders();
+      return;
+    }
+    await NotificationService.instance.scheduleDailyBudgetReminder(enabled: true);
+    await NotificationService.instance.scheduleDailySavingsReminder(
+      enabled: _savings.target > 0,
+      message: 'Jangan lupa menabung hari ini.',
+    );
   }
 
   Future<void> setMonthlyBudget(int value) async {
@@ -486,6 +522,8 @@ class FinanceController extends ChangeNotifier {
     _data = FinanceData(wallets: wallets, txns: [savedTxn, ..._data.txns.where((t) => t.id != savedTxn.id)]);
     _online = true;
     notifyListeners();
+    await _notifyTransaction(savedTxn, savedWallet.name);
+    await _checkBudgetWarning();
     return const SaveResult(ok: true, sync: SyncStatus.synced, message: 'Transaksi tersimpan ke database.');
   }
 
