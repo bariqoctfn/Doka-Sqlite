@@ -29,13 +29,62 @@ class AppController extends ChangeNotifier {
   String get language => _language;
 
   static const _userKey = 'doka_user';
-  static const _pinKey = 'doka_pin';
+  static const _pinKey = 'doka_pin'; // legacy (global) key, dipakai untuk migrasi
   static const _langKey = 'doka_lang';
 
+  String _normalizeAccount(String? value) => (value ?? '').trim().toLowerCase();
+
+  String? _pinKeyForUser(User? user) {
+    final email = _normalizeAccount(user?.email);
+    if (email.isNotEmpty) return 'doka_pin_email_$email';
+    final username = _normalizeAccount(user?.username);
+    if (username.isNotEmpty) return 'doka_pin_user_$username';
+    return null;
+  }
+
+  Future<PinState> _loadPinForUser(User? user) async {
+    final key = _pinKeyForUser(user);
+    if (key != null) {
+      final raw = await store.get(key);
+      if (raw != null && raw.isNotEmpty) {
+        try {
+          return PinState.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+        } catch (_) {}
+      }
+      // Migrasi dari PIN global lama (sebelum PIN per-akun)
+      final legacyRaw = await store.get(_pinKey);
+      if (legacyRaw != null && legacyRaw.isNotEmpty) {
+        try {
+          final legacy = PinState.fromJson(jsonDecode(legacyRaw) as Map<String, dynamic>);
+          await store.set(key, jsonEncode(legacy.toJson()));
+          return legacy;
+        } catch (_) {}
+      }
+      return const PinState();
+    }
+    final legacyRaw = await store.get(_pinKey);
+    if (legacyRaw != null && legacyRaw.isNotEmpty) {
+      try {
+        return PinState.fromJson(jsonDecode(legacyRaw) as Map<String, dynamic>);
+      } catch (_) {}
+    }
+    return const PinState();
+  }
+
+  Future<void> _savePinForUser(User? user, PinState pin) async {
+    final key = _pinKeyForUser(user);
+    if (key != null) {
+      await store.set(key, jsonEncode(pin.toJson()));
+      // bersihkan key global lama agar tidak dipakai lintas akun
+      await store.remove(_pinKey);
+    } else {
+      await store.set(_pinKey, jsonEncode(pin.toJson()));
+    }
+  }
+
   Future<void> init() async {
-    // Load persisted user and pin
+    // Load persisted user and pin (PIN per akun)
     final userRaw = await store.get(_userKey);
-    final pinRaw = await store.get(_pinKey);
     final langRaw = await store.get(_langKey);
     User? user;
     PinState pin = const PinState();
@@ -44,11 +93,7 @@ class AppController extends ChangeNotifier {
         user = User.fromJson(jsonDecode(userRaw) as Map<String, dynamic>);
       } catch (_) {}
     }
-    if (pinRaw != null && pinRaw.isNotEmpty) {
-      try {
-        pin = PinState.fromJson(jsonDecode(pinRaw) as Map<String, dynamic>);
-      } catch (_) {}
-    }
+    pin = await _loadPinForUser(user);
     if (langRaw != null && langRaw.isNotEmpty) {
       _language = langRaw;
       S.langCode = _language == 'English' ? 'en' : 'id';
@@ -87,7 +132,7 @@ class AppController extends ChangeNotifier {
       } else {
         await store.remove(_userKey);
       }
-      await store.set(_pinKey, jsonEncode(_state.pin.toJson()));
+      await _savePinForUser(_state.user, _state.pin);
     } catch (_) {
       // Best-effort persistence for prototype; don't block auth flow.
     }
@@ -145,7 +190,8 @@ class AppController extends ChangeNotifier {
     _setLoading(true);
     try {
       final user = await auth.login(id, pw);
-      _state = _state.copyWith(user: user, session: 'active', clearMessage: true);
+      final pin = await _loadPinForUser(user);
+      _state = _state.copyWith(user: user, pin: pin, session: 'active', clearMessage: true, clearPinDraft: true);
       await _persistUserAndPin();
       _loading = false;
       _go(ScreenId.home);
@@ -184,11 +230,15 @@ class AppController extends ChangeNotifier {
         email: email,
         password: password,
       );
+      // Akun baru: PIN mulai dari kosong (PIN per-akun)
+      final pin = await _loadPinForUser(user);
       _state = _state.copyWith(
         user: user,
+        pin: pin.enabled ? pin : const PinState(),
         session: 'active',
         pinOrigin: 'register',
         clearMessage: true,
+        clearPinDraft: true,
       );
       await _persistUserAndPin();
       _loading = false;
@@ -310,12 +360,14 @@ class AppController extends ChangeNotifier {
   /// Delete current account (local record) and clear session/PIN.
   Future<void> deleteAccount() async {
     final email = _state.user?.email;
+    final pinKey = _pinKeyForUser(_state.user);
     if (email != null && email.isNotEmpty) {
       try { await auth.deleteAccount(email); } catch (_) {}
     }
     _state = const AuthState(session: 'loggedOut');
     await store.remove(_userKey);
-    await store.remove(_pinKey);
+    if (pinKey != null) await store.remove(pinKey);
+    await store.remove(_pinKey); // legacy cleanup
     _go(ScreenId.login);
   }
 
