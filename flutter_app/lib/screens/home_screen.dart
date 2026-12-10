@@ -99,6 +99,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return Scaffold(
           backgroundColor: const Color(0xFFF6F5F8),
           body: SafeArea(
+            top: false,
             child: Column(
               children: [
                 _TopHeader(
@@ -129,7 +130,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           masked: _masked,
                           expanded: _expandedWallets,
                           onToggleExpanded: () => setState(() => _expandedWallets = !_expandedWallets),
-                          onAddWallet: () => _showAddWallet(context),
                         ),
                         if (tabIndex == 2) _HistoryTab(
                           finance: f,
@@ -279,13 +279,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               subtitle: Text(S.addTxnSubtitle),
               onTap: () { Navigator.pop(ctx); _showAddTxn(context); },
             ),
-            ListTile(
-              leading: const Icon(Icons.account_balance_wallet_outlined, color: Color(0xFF5B21B6)),
-              title: Text(S.addWallet, style: const TextStyle(fontWeight: FontWeight.w700)),
-              subtitle: Text(S.addWalletSubtitle),
-              onTap: () { Navigator.pop(ctx); _showAddWallet(context); },
-            ),
-          ]),
+                      ]),
         ),
       ),
     );
@@ -379,9 +373,10 @@ class _TopHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final top = MediaQuery.of(context).padding.top;
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
+      padding: EdgeInsets.fromLTRB(18, top + 8, 18, 18),
       decoration: const BoxDecoration(
         gradient: LinearGradient(colors: [Color(0xFF6D28D9), Color(0xFF7C3AED)], begin: Alignment.topLeft, end: Alignment.bottomRight),
         borderRadius: BorderRadius.vertical(bottom: Radius.circular(28)),
@@ -467,8 +462,7 @@ class _HomeWalletsTab extends StatelessWidget {
   final String Function() masked;
   final bool expanded;
   final VoidCallback onToggleExpanded;
-  final VoidCallback onAddWallet;
-  const _HomeWalletsTab({required this.finance, required this.format, required this.masked, required this.expanded, required this.onToggleExpanded, required this.onAddWallet});
+  const _HomeWalletsTab({required this.finance, required this.format, required this.masked, required this.expanded, required this.onToggleExpanded});
 
   Color _color(String key, String name) {
     final n = name.toLowerCase();
@@ -543,8 +537,6 @@ class _HomeWalletsTab extends StatelessWidget {
             Text(S.noWalletName, style: const TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 6),
             Text(S.addFirstWallet, style: const TextStyle(color: Color(0xFF6B7280), fontSize: 12)),
-            const SizedBox(height: 12),
-            OutlinedButton(onPressed: onAddWallet, child: Text(S.addWallet)),
           ]),
         )
       else

@@ -324,7 +324,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(borderRadius: BorderRadius.circular(16), border: Border.all(color: const Color(0xFFB9B9C2))),
       child: wallets.isEmpty
-          ? Text(S.noWalletsYet, style: const TextStyle(color: Color(0xFF6B7280)))
+          ? const SizedBox.shrink()
           : Wrap(
               spacing: 10, runSpacing: 10,
               children: wallets.map((w) {

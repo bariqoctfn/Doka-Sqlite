@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import '../state/app_controller.dart';
 import '../state/auth_state.dart';
 import '../state/finance_controller.dart';
@@ -698,8 +698,7 @@ class _WalletsManagePageState extends State<WalletsManagePage> {
                             Container(width: 42, height: 42, decoration: BoxDecoration(color: const Color(0xFFEDE9FE), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.account_balance_wallet_outlined, color: Color(0xFF5B21B6))),
                             const SizedBox(width: 12),
                             Expanded(child: Text(w.name, style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF1F1B2E)))),
-                            IconButton(onPressed: () => _editWallet(w), icon: const Icon(Icons.edit_outlined, color: Color(0xFF5B21B6))),
-                            IconButton(onPressed: () => _deleteWallet(w), icon: const Icon(Icons.delete_outline, color: Color(0xFFDC2626))),
+                            const Icon(Icons.lock_outline, color: Color(0xFF9CA3AF), size: 18),
                           ]),
                         );
                       },
