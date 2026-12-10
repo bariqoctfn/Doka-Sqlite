@@ -334,17 +334,27 @@ class LocalDb {
       final keptId = seen[key];
       if (keptId != null) {
         // duplicate -> pindahkan transaksi ke wallet yang dipertahankan lalu hapus duplikat
-        await d.update('transactions', {'wallet_id': keptId}, where: 'wallet_id = ? AND user_id = ?', whereArgs: [id, uid]);
-        await d.update('savings_deposits', {'wallet_id': keptId}, where: 'wallet_id = ? AND user_id = ?', whereArgs: [id, uid]);
-        await d.delete('wallets', where: 'id = ? AND user_id = ?', whereArgs: [id, uid]);
+        try {
+          await d.update('transactions', {'wallet_id': keptId}, where: 'wallet_id = ? AND user_id = ?', whereArgs: [id, uid]);
+        } catch (_) {}
+        try {
+          await d.delete('wallets', where: 'id = ? AND user_id = ?', whereArgs: [id, uid]);
+        } catch (_) {}
         continue;
       }
       seen[key] = id;
       deduped.add(w);
     }
+    var finalWallets = deduped;
+    if (finalWallets.isEmpty) {
+      // safety net: re-seed defaults then re-read
+      await ensureDefaultWalletsForUser(uid);
+      final reread = await d.rawQuery('SELECT id,name,type,balance,color_key AS colorKey FROM wallets WHERE user_id=? ORDER BY created_at ASC, rowid ASC', [uid]);
+      finalWallets = reread;
+    }
     final txns = await d.rawQuery('SELECT id,wallet_id AS walletId,title,amount,kind,category,note,date FROM transactions WHERE user_id=? ORDER BY date DESC, created_at DESC LIMIT 200', [uid]);
     return {
-      'wallets': deduped.map((e) => Map<String, dynamic>.from(e)).toList(),
+      'wallets': finalWallets.map((e) => Map<String, dynamic>.from(e)).toList(),
       'txns': txns.map((e) => Map<String, dynamic>.from(e)).toList(),
     };
   }

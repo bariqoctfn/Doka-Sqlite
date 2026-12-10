@@ -502,10 +502,9 @@ class _HomeWalletsTab extends StatelessWidget {
     else if (brand == 'OVO' || n.contains('ovo')) asset = 'assets/logos/ovo-e.png';
 
     if (asset != null) {
-      final isGopay = brand == 'gopay' || n.contains('gopay');
       return Image.asset(
         asset,
-        height: isGopay ? 30 : 22,
+        height: 24,
         fit: BoxFit.contain,
         alignment: Alignment.centerRight,
         errorBuilder: (_, __, ___) => Text(brand, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 15)),

@@ -211,6 +211,25 @@ class FinanceController extends ChangeNotifier {
       _online = false;
       _data = FinanceData(wallets: const [], txns: const []);
     }
+    // Fallback aman: pastikan 7 dompet default selalu tersedia (offline/clean install).
+    if (_data.wallets.isEmpty) {
+      _data = FinanceData(wallets: _defaultWalletsMaster(), txns: _data.txns);
+      // coba persist ke DB lokal agar saldo/transaksi bisa tersimpan normal
+      for (final w in _data.wallets) {
+        try { await api.saveWallet(w); } catch (_) {}
+      }
+      // coba bootstrap ulang setelah persist
+      try {
+        final remote2 = await api.bootstrap();
+        if (remote2 != null && remote2.wallets.isNotEmpty) {
+          _data = remote2;
+          _online = true;
+        }
+      } catch (_) {}
+    } else {
+      // jika ada tapi kurang dari 7 default, lengkapi yang hilang
+      await _ensureDefaultWallets();
+    }
 
     try {
       final plan = await api.fetchPlan();
@@ -241,6 +260,19 @@ class FinanceController extends ChangeNotifier {
     notifyListeners();
     // sync notifikasi lokal (pengingat tabungan/anggaran)
     try { await syncNotificationSchedules(); } catch (_) {}
+  }
+
+  List<Wallet> _defaultWalletsMaster() {
+    const defaults = [
+      Wallet(id: 'w_wondr', name: 'wondr by BNI', type: 'bank', balance: 0, colorKey: 'bni'),
+      Wallet(id: 'w_bca', name: 'BCA', type: 'bank', balance: 0, colorKey: 'bca'),
+      Wallet(id: 'w_shopeepay', name: 'ShopeePay', type: 'ewallet', balance: 0, colorKey: 'shopee'),
+      Wallet(id: 'w_gopay', name: 'gopay', type: 'ewallet', balance: 0, colorKey: 'gopay'),
+      Wallet(id: 'w_brimo', name: 'BRImo', type: 'bank', balance: 0, colorKey: 'bri'),
+      Wallet(id: 'w_dana', name: 'DANA', type: 'ewallet', balance: 0, colorKey: 'dana'),
+      Wallet(id: 'w_ovo', name: 'OVO', type: 'ewallet', balance: 0, colorKey: 'ovo'),
+    ];
+    return List<Wallet>.from(defaults);
   }
 
   Future<void> _ensureDefaultWallets() async {
