@@ -331,14 +331,28 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                 final selected = walletId == w.id;
                 final style = _walletStyle(w.name, w.colorKey);
                 final logo = _walletLogo(w.name, w.colorKey);
+                final isGopay = w.colorKey == 'gopay' || w.name.toLowerCase().contains('gopay');
                 return GestureDetector(
                   onTap: () => setState(() => walletId = w.id),
                   child: Container(
-                    width: 96, padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-                    decoration: BoxDecoration(color: style.bg, borderRadius: BorderRadius.circular(999), border: selected ? Border.all(color: const Color(0xFF111827), width: 2) : null),
+                    width: 96,
+                    height: 42,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: style.bg,
+                      borderRadius: BorderRadius.circular(999),
+                      border: selected ? Border.all(color: const Color(0xFF111827), width: 2) : null,
+                    ),
                     alignment: Alignment.center,
                     child: logo != null
-                        ? Image.asset(logo, height: (w.colorKey == 'gopay' || w.name.toLowerCase().contains('gopay')) ? 24 : 18, fit: BoxFit.contain, errorBuilder: (_, __, ___) => Text(style.label, style: TextStyle(color: style.fg, fontWeight: FontWeight.w800, fontSize: 11), overflow: TextOverflow.ellipsis))
+                        ? SizedBox(
+                            height: isGopay ? 16 : 20,
+                            child: Image.asset(
+                              logo,
+                              fit: BoxFit.contain,
+                              errorBuilder: (_, __, ___) => Text(style.label, style: TextStyle(color: style.fg, fontWeight: FontWeight.w800, fontSize: 11), overflow: TextOverflow.ellipsis),
+                            ),
+                          )
                         : Text(style.label, style: TextStyle(color: style.fg, fontWeight: FontWeight.w800, fontSize: 11), overflow: TextOverflow.ellipsis),
                   ),
                 );
